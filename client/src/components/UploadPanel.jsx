@@ -6,6 +6,7 @@ export default function UploadPanel({
   onAnalyze,
   isAnalyzing,
   analysisStep,
+  analysisProgress = 0,
   videoFile,
   setVideoFile,
   scriptText,
@@ -265,7 +266,7 @@ export default function UploadPanel({
       </div>
 
       {/* Action / Analyze CTA */}
-      <div className="pt-2">
+      <div className="pt-2 space-y-2.5">
         <button
           onClick={onAnalyze}
           disabled={isAnalyzing || (!videoFile && !scriptText && !scriptFile)}
@@ -274,7 +275,10 @@ export default function UploadPanel({
           {isAnalyzing ? (
             <>
               <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              <span>{analysisStep || 'Analyzing Complete Video Against Script...'}</span>
+              <span>
+                {analysisProgress ? `[${analysisProgress}%] ` : ''}
+                {analysisStep || 'Analyzing Complete Video Against Script...'}
+              </span>
             </>
           ) : (
             <>
@@ -283,6 +287,31 @@ export default function UploadPanel({
             </>
           )}
         </button>
+
+        {/* Phase 2.4 Real-time SSE Multi-stage Progress Meter */}
+        {isAnalyzing && (
+          <div className="space-y-1 bg-slate-950/70 p-3 rounded-xl border border-slate-800 animate-fade-in">
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span className="font-semibold text-slate-200 flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping" />
+                <span>Multi-Stage Grounded Pipeline</span>
+              </span>
+              <span className="font-mono text-blue-400 font-bold">{analysisProgress || 10}%</span>
+            </div>
+            <div className="w-full bg-slate-900 rounded-full h-2 overflow-hidden border border-slate-800">
+              <div
+                className="bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500 h-full rounded-full transition-all duration-300 ease-out"
+                style={{ width: `${Math.max(8, analysisProgress || 0)}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-500 pt-1 font-mono">
+              <span>DSP Signal (20%)</span>
+              <span>Speech Diff (40%)</span>
+              <span>Video OCR (60%)</span>
+              <span>Synthesis (90%)</span>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

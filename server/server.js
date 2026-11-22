@@ -13,6 +13,7 @@ if (fs.existsSync(envPath)) {
 const { analyzeVideoWithScript } = require('./analyzer');
 const { extractScriptText } = require('./scriptParser');
 const { SAMPLE_ANALYSIS_REPORT, SAMPLE_SCRIPT } = require('./sampleData');
+const { jobQueue } = require('./jobQueue');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -120,6 +121,107 @@ app.post('/api/extract-script', upload.single('scriptFile'), async (req, res) =>
     console.error('Error extracting script:', error);
     res.status(500).json({ error: error.message || 'Failed to extract script' });
   }
+});
+
+// Phase 2.4: Asynchronous Video Analysis Initiation
+app.post(
+  '/api/analyze-async',
+  upload.fields([
+    { name: 'video', maxCount: 1 },
+    { name: 'scriptFile', maxCount: 1 },
+  ]),
+  async (req, res) => {
+    try {
+      const videoFile = req.files && req.files.video ? req.files.video[0] : null;
+      const scriptFile = req.files && req.files.scriptFile ? req.files.scriptFile[0] : null;
+      let scriptText = req.body.scriptText || '';
+      const apiKey = req.body.apiKey || process.env.GEMINI_API_KEY;
+      const model = req.body.model || 'gemini-2.5-flash';
+      const strictness = req.body.strictness || 'balanced';
+
+      if (!videoFile) {
+        return res.status(400).json({ error: 'Video file is required' });
+      }
+
+      if (scriptFile) {
+        scriptText = await extractScriptText(scriptFile, scriptFile.originalname);
+      }
+
+      if (!scriptText || !scriptText.trim()) {
+        return res.status(400).json({ error: 'Script content is required' });
+      }
+
+      const videoUrl = `/uploads/${videoFile.filename}`;
+
+      // Create persistent queue job
+      const job = jobQueue.createJob({
+        videoOriginalName: videoFile.originalname,
+        videoUrl,
+        scriptText,
+        model,
+        strictness,
+      });
+
+      // Respond immediately with 202 Accepted and Job ID
+      res.status(202).json({
+        success: true,
+        jobId: job.id,
+        videoUrl,
+        message: 'Analysis job queued successfully',
+      });
+
+      // Run background processing pipeline
+      (async () => {
+        try {
+          console.log(`[Job ${job.id}] Starting Phase 2 Grounded Analysis for ${videoFile.originalname}`);
+
+          const report = await analyzeVideoWithScript({
+            videoPath: videoFile.path,
+            videoMimeType: videoFile.mimetype || 'video/mp4',
+            videoOriginalName: videoFile.originalname,
+            scriptText,
+            apiKey,
+            model,
+            strictness,
+            onProgress: (status) => {
+              jobQueue.updateProgress(job.id, status);
+            },
+          });
+
+          jobQueue.completeJob(job.id, report);
+          console.log(`[Job ${job.id}] Analysis completed successfully!`);
+        } catch (err) {
+          console.error(`[Job ${job.id}] Analysis failed:`, err);
+          jobQueue.failJob(job.id, err);
+        }
+      })();
+    } catch (err) {
+      console.error('Failed to create async analysis job:', err);
+      res.status(500).json({ error: err.message || 'Failed to start analysis job' });
+    }
+  }
+);
+
+// Phase 2.4: Real-time Server-Sent Events (SSE) Stream
+app.get('/api/jobs/:jobId/events', (req, res) => {
+  jobQueue.subscribeClient(req.params.jobId, req, res);
+});
+
+// Phase 2.4: Job Status Polling Fallback
+app.get('/api/jobs/:jobId/status', (req, res) => {
+  const job = jobQueue.getJob(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: 'Job not found' });
+  }
+  res.json({
+    id: job.id,
+    status: job.status,
+    step: job.step,
+    progress: job.progress,
+    message: job.message,
+    report: job.report,
+    error: job.error,
+  });
 });
 
 // Main Analysis Endpoint

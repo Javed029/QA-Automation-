@@ -1,5 +1,17 @@
 import React from 'react';
-import { CheckCircle2, AlertTriangle, XCircle, Volume2, Eye, Award, FileSpreadsheet, ShieldAlert } from 'lucide-react';
+import {
+  CheckCircle2,
+  AlertTriangle,
+  XCircle,
+  Volume2,
+  Eye,
+  Award,
+  FileSpreadsheet,
+  ShieldAlert,
+  ShieldCheck,
+  CheckCheck,
+  RotateCcw,
+} from 'lucide-react';
 import { getStatusStyle } from '../utils/formatters';
 
 function ScoreGauge({ label, score, subtitle, rating, color = 'blue' }) {
@@ -123,6 +135,146 @@ export default function AssessmentCards({ assessment, metadata }) {
           </div>
         )}
       </div>
+
+      {/* Phase 2.1 DSP Signal & Telemetry Ribbon */}
+      {metadata?.dsp?.available && (
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 px-4 shadow-lg flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-2.5 w-2.5 relative">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-bold text-slate-200">Phase 2.1 Grounded DSP Engine</span>
+              <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                Active
+              </span>
+            </div>
+            <span className="text-slate-500 text-[11px] hidden md:inline">• Signal Processing & Word Alignment</span>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs font-mono">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Mean Vol:</span>
+              <span className="text-slate-200 font-bold">{metadata.dsp.meanVolumeDb ?? 'N/A'} dBFS</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Peak Vol:</span>
+              <span className={`font-bold ${metadata.dsp.isClipping ? 'text-rose-400' : 'text-emerald-400'}`}>
+                {metadata.dsp.maxVolumeDb ?? 'N/A'} dBFS
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Dead Air Silences:</span>
+              <span className="text-amber-400 font-bold">
+                {metadata.dsp.silencesDetectedCount} ({metadata.dsp.totalDeadAirSeconds}s)
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2.5 Video OCR & Keyframe Graphics Scan Ribbon */}
+      {metadata?.ocr?.available && (
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 px-4 shadow-lg flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-2.5 w-2.5 relative">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-indigo-500"></span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-bold text-slate-200">Phase 2.5 Scene OCR & Keyframe Scanner</span>
+              <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
+                Active
+              </span>
+            </div>
+            <span className="text-slate-500 text-[11px] hidden md:inline">• On-Screen Graphics & Lower-Thirds</span>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs font-mono">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Keyframes Scanned:</span>
+              <span className="text-slate-200 font-bold">{metadata.ocr.keyframesScanned ?? 0}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Graphics Detected:</span>
+              <span className="text-indigo-400 font-bold">{metadata.ocr.graphicsFound ?? 0}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Visual Discrepancies:</span>
+              <span className={`font-bold ${metadata.ocr.discrepanciesDetected > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                {metadata.ocr.discrepanciesDetected ?? 0}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2.3 Interactive Human-in-the-Loop QA Sign-Off Status */}
+      {assessment.triageStats && (
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 px-4 shadow-lg flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5">
+            <div
+              className={`p-1.5 rounded-xl border flex items-center justify-center ${
+                assessment.triageStats.isFullySignedOff
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                  : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
+              }`}
+            >
+              {assessment.triageStats.isFullySignedOff ? (
+                <ShieldCheck className="w-4 h-4" />
+              ) : (
+                <ShieldAlert className="w-4 h-4" />
+              )}
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-slate-100">
+                  {assessment.triageStats.isFullySignedOff
+                    ? 'QA Review Complete & Signed Off'
+                    : 'Human-in-the-Loop QA Triage In Progress'}
+                </span>
+                <span
+                  className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full border ${
+                    assessment.triageStats.isFullySignedOff
+                      ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
+                  }`}
+                >
+                  {assessment.triageStats.isFullySignedOff ? 'SIGNED OFF' : 'REVIEWING'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {assessment.triageStats.total - assessment.triageStats.unreviewed} of{' '}
+                {assessment.triageStats.total} issues triaged (
+                {Math.round(
+                  ((assessment.triageStats.total - assessment.triageStats.unreviewed) /
+                    (assessment.triageStats.total || 1)) *
+                    100
+                )}
+                % complete)
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3.5 text-xs font-mono">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Approved:</span>
+              <span className="text-emerald-400 font-bold">
+                {assessment.triageStats.approvedIntentional + assessment.triageStats.dismissed}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Must Fix:</span>
+              <span className="text-rose-400 font-bold">{assessment.triageStats.confirmed}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Pending:</span>
+              <span className="text-amber-400 font-bold">{assessment.triageStats.unreviewed}</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 4 Radial Gauges: Accuracy, Script Adherence, Audio Quality, Visual Consistency */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

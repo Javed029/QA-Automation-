@@ -9,7 +9,10 @@ import TimelineView from './components/TimelineView';
 import ErrorSummaryView from './components/ErrorSummaryView';
 import RecommendationsView from './components/RecommendationsView';
 import ScriptDiffView from './components/ScriptDiffView';
+import NleExportModal from './components/NleExportModal';
 
+import confetti from 'canvas-confetti';
+import { recalculateAssessment } from './utils/scoreCalculator';
 import { exportReportToPDF } from './utils/pdfGenerator';
 import { SAMPLE_SCRIPT, SAMPLE_ANALYSIS_REPORT, createSyntheticDemoVideoBlob } from './utils/sampleDemo';
 import {
@@ -23,6 +26,7 @@ import {
   Share2,
   RefreshCw,
   CheckCircle2,
+  Film,
 } from 'lucide-react';
 
 export default function App() {
@@ -46,9 +50,12 @@ export default function App() {
   // Analysis state
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStep, setAnalysisStep] = useState('');
+  const [analysisProgress, setAnalysisProgress] = useState(0);
   const [report, setReport] = useState(null);
+  const [originalAssessment, setOriginalAssessment] = useState(null);
   const [activeTab, setActiveTab] = useState('issues'); // issues | timeline | summary | recommendations | script
   const [isDemoLoading, setIsDemoLoading] = useState(false);
+  const [isNleModalOpen, setIsNleModalOpen] = useState(false);
 
   // Save API key
   const handleSaveApiKey = (newKey) => {
@@ -61,7 +68,12 @@ export default function App() {
     setIsDemoLoading(true);
     try {
       setScriptText(SAMPLE_SCRIPT);
-      setReport(SAMPLE_ANALYSIS_REPORT);
+      const initialAss = recalculateAssessment(SAMPLE_ANALYSIS_REPORT.assessment, SAMPLE_ANALYSIS_REPORT.issues);
+      setOriginalAssessment(SAMPLE_ANALYSIS_REPORT.assessment);
+      setReport({
+        ...SAMPLE_ANALYSIS_REPORT,
+        assessment: initialAss,
+      });
       setActiveTab('issues');
       setActiveIssue(SAMPLE_ANALYSIS_REPORT.issues[0]);
 
@@ -78,6 +90,73 @@ export default function App() {
     }
   };
 
+  // Phase 2.3 Interactive Human-in-the-Loop Triage Handler
+  const handleUpdateIssueTriage = (issueId, newStatus, note) => {
+    if (!report || !report.issues) return;
+
+    const updatedIssues = report.issues.map((iss) => {
+      if (iss.id === issueId) {
+        return {
+          ...iss,
+          triageStatus: newStatus,
+          triageNote: note !== undefined ? note : iss.triageNote,
+        };
+      }
+      return iss;
+    });
+
+    const origAssess = originalAssessment || report.assessment;
+    const updatedAssessment = recalculateAssessment(origAssess, updatedIssues);
+
+    // If verdict becomes APPROVED, trigger confetti celebration!
+    if (updatedAssessment.overallStatus === 'Approved' && report.assessment.overallStatus !== 'Approved') {
+      confetti({
+        particleCount: 120,
+        spread: 80,
+        origin: { y: 0.5 },
+      });
+    }
+
+    setReport({
+      ...report,
+      assessment: updatedAssessment,
+      issues: updatedIssues,
+    });
+  };
+
+  // Phase 2.3 Bulk Approve Minor Variations
+  const handleBulkApproveMinor = () => {
+    if (!report || !report.issues) return;
+
+    const updatedIssues = report.issues.map((iss) => {
+      if ((iss.severity || '').toLowerCase() === 'minor' && (!iss.triageStatus || iss.triageStatus === 'unreviewed')) {
+        return {
+          ...iss,
+          triageStatus: 'approved_intentional',
+          triageNote: 'Bulk approved as harmless minor variation',
+        };
+      }
+      return iss;
+    });
+
+    const origAssess = originalAssessment || report.assessment;
+    const updatedAssessment = recalculateAssessment(origAssess, updatedIssues);
+
+    if (updatedAssessment.overallStatus === 'Approved' && report.assessment.overallStatus !== 'Approved') {
+      confetti({
+        particleCount: 120,
+        spread: 80,
+        origin: { y: 0.5 },
+      });
+    }
+
+    setReport({
+      ...report,
+      assessment: updatedAssessment,
+      issues: updatedIssues,
+    });
+  };
+
   // Video file selection update
   useEffect(() => {
     if (videoFile) {
@@ -87,7 +166,54 @@ export default function App() {
     }
   }, [videoFile]);
 
-  // Main Analysis Trigger
+  // Apply verification report to state
+  const applyAnalysisResult = (data) => {
+    const reportData = data.report;
+    const initialAss = recalculateAssessment(reportData.assessment, reportData.issues);
+    setOriginalAssessment(reportData.assessment);
+    setReport({
+      ...reportData,
+      assessment: initialAss,
+    });
+    if (data.videoUrl) {
+      setVideoUrl(data.videoUrl);
+    }
+    if (data.scriptText) {
+      setScriptText(data.scriptText);
+    }
+    if (reportData?.issues && reportData.issues.length > 0) {
+      setActiveIssue(reportData.issues[0]);
+    }
+    setActiveTab('issues');
+  };
+
+  // Polling fallback when SSE disconnects
+  const pollJobStatus = async (jobId) => {
+    const maxAttempts = 120; // 8 minutes polling
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      const res = await fetch(`/api/jobs/${jobId}/status`);
+      if (!res.ok) continue;
+      const job = await res.json();
+      if (job.status === 'processing') {
+        if (job.message) setAnalysisStep(job.message);
+        if (typeof job.progress === 'number') setAnalysisProgress(job.progress);
+      } else if (job.status === 'completed' && job.report) {
+        setAnalysisProgress(100);
+        applyAnalysisResult({
+          report: job.report,
+          videoUrl: job.videoUrl,
+          scriptText: job.scriptText,
+        });
+        return;
+      } else if (job.status === 'failed') {
+        throw new Error(job.error || 'Job processing failed');
+      }
+    }
+    throw new Error('Analysis timed out waiting for results');
+  };
+
+  // Main Analysis Trigger (Phase 2.4 Asynchronous SSE Pipeline)
   const handleAnalyze = async () => {
     if (!videoFile) {
       alert('Please select or upload a video file first.');
@@ -99,7 +225,10 @@ export default function App() {
     }
 
     setIsAnalyzing(true);
+    setAnalysisProgress(5);
     setAnalysisStep('Uploading video and script to AutoQA server...');
+
+    let eventSource = null;
 
     try {
       const formData = new FormData();
@@ -113,36 +242,75 @@ export default function App() {
       formData.append('strictness', strictness);
       if (apiKey) formData.append('apiKey', apiKey);
 
-      setAnalysisStep('Processing multimodal video frames & speech with Gemini...');
-
-      const response = await fetch('/api/analyze', {
+      // Phase 2.4: Attempt Async Queue + SSE first
+      const response = await fetch('/api/analyze-async', {
         method: 'POST',
         body: formData,
       });
 
-      const data = await response.json();
-
-      if (!response.ok || !data.success) {
-        throw new Error(data.error || 'Failed to complete video verification analysis');
+      if (!response.ok) {
+        // Fallback to synchronous endpoint if async is not available
+        setAnalysisStep('Processing multimodal video frames & speech with Gemini...');
+        const syncRes = await fetch('/api/analyze', {
+          method: 'POST',
+          body: formData,
+        });
+        const syncData = await syncRes.json();
+        if (!syncRes.ok || !syncData.success) {
+          throw new Error(syncData.error || 'Failed to complete video verification analysis');
+        }
+        applyAnalysisResult(syncData);
+        return;
       }
 
-      setReport(data.report);
-      if (data.videoUrl) {
-        setVideoUrl(data.videoUrl);
-      }
-      if (data.scriptText) {
-        setScriptText(data.scriptText);
-      }
-      if (data.report?.issues && data.report.issues.length > 0) {
-        setActiveIssue(data.report.issues[0]);
-      }
-      setActiveTab('issues');
+      const asyncData = await response.json();
+      const jobId = asyncData.jobId;
+
+      setAnalysisStep('Connecting to real-time verification pipeline...');
+      setAnalysisProgress(10);
+
+      // Subscribe to Server-Sent Events (SSE)
+      await new Promise((resolve, reject) => {
+        eventSource = new EventSource(`/api/jobs/${jobId}/events`);
+
+        eventSource.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+
+            if (data.type === 'progress') {
+              if (data.message) setAnalysisStep(data.message);
+              if (typeof data.progress === 'number') setAnalysisProgress(data.progress);
+            } else if (data.type === 'complete') {
+              setAnalysisProgress(100);
+              setAnalysisStep('Verification complete! Rendering report...');
+              applyAnalysisResult(data);
+              eventSource.close();
+              resolve();
+            } else if (data.type === 'error') {
+              eventSource.close();
+              reject(new Error(data.error || 'Verification pipeline encountered an error'));
+            }
+          } catch (parseErr) {
+            console.warn('Error parsing SSE event:', parseErr);
+          }
+        };
+
+        eventSource.onerror = (err) => {
+          console.warn('SSE connection error, falling back to polling...', err);
+          eventSource.close();
+          pollJobStatus(jobId)
+            .then(resolve)
+            .catch(reject);
+        };
+      });
     } catch (error) {
       console.error('Analysis failed:', error);
       alert(`Analysis Error: ${error.message}`);
     } finally {
+      if (eventSource) eventSource.close();
       setIsAnalyzing(false);
       setAnalysisStep('');
+      setAnalysisProgress(0);
     }
   };
 
@@ -166,11 +334,24 @@ export default function App() {
 
   const handleExportCSV = () => {
     if (!report || !report.issues) return;
-    const headers = ['Timestamp', 'Category', 'Severity', 'Title', 'Description', 'Expected Content', 'Actual Content', 'Correction'];
+    const headers = [
+      'Timestamp',
+      'Category',
+      'Severity',
+      'Triage Status',
+      'QA Reviewer Note',
+      'Title',
+      'Description',
+      'Expected Content',
+      'Actual Content',
+      'Correction',
+    ];
     const rows = report.issues.map((i) => [
       `"${i.startTimestamp} - ${i.endTimestamp}"`,
       `"${i.categoryLabel || i.category}"`,
       `"${i.severity}"`,
+      `"${i.triageStatus || 'unreviewed'}"`,
+      `"${(i.triageNote || '').replace(/"/g, '""')}"`,
       `"${(i.title || '').replace(/"/g, '""')}"`,
       `"${(i.description || '').replace(/"/g, '""')}"`,
       `"${(i.expectedContent || '').replace(/"/g, '""')}"`,
@@ -182,7 +363,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${report.metadata?.videoTitle || 'AutoQA_Report'}_Issues.csv`;
+    a.download = `${report.metadata?.videoTitle || 'AutoQA_Report'}_QA_Audit_Sheet.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -235,6 +416,7 @@ export default function App() {
           onAnalyze={handleAnalyze}
           isAnalyzing={isAnalyzing}
           analysisStep={analysisStep}
+          analysisProgress={analysisProgress}
           videoFile={videoFile}
           setVideoFile={setVideoFile}
           scriptText={scriptText}
@@ -306,6 +488,15 @@ export default function App() {
               {/* Data Export Quick Action Buttons */}
               <div className="flex items-center gap-2 shrink-0">
                 <button
+                  onClick={() => setIsNleModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 transition shadow-sm"
+                  title="Export timeline markers for Adobe Premiere, DaVinci Resolve, or Final Cut Pro"
+                >
+                  <Film className="w-3.5 h-3.5 text-indigo-400" />
+                  <span>NLE Markers</span>
+                </button>
+
+                <button
                   onClick={handleExportCSV}
                   className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition"
                   title="Download issue log in CSV format"
@@ -342,6 +533,8 @@ export default function App() {
                   onSelectIssue={handleSelectIssue}
                   onReplaySegment={handleReplaySegment}
                   currentTime={currentTime}
+                  onUpdateIssueTriage={handleUpdateIssueTriage}
+                  onBulkApproveMinor={handleBulkApproveMinor}
                 />
               )}
 
@@ -384,6 +577,14 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {/* NLE Timeline Markers Export Modal */}
+      <NleExportModal
+        isOpen={isNleModalOpen}
+        onClose={() => setIsNleModalOpen(false)}
+        issues={report?.issues || []}
+        videoTitle={report?.metadata?.videoTitle || 'AutoQA_Video'}
+      />
 
       {/* Footer */}
       <footer className="border-t border-slate-900 bg-slate-950 py-6 text-center text-xs text-slate-500">

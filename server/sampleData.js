@@ -49,8 +49,23 @@ const SAMPLE_ANALYSIS_REPORT = {
     videoDurationSeconds: 150,
     videoDurationFormatted: "02:30",
     analyzedAt: new Date().toISOString(),
-    engine: "Gemini 2.5 Flash Multimodal QA Engine",
+    engine: "AutoQA Phase 2 Complete Engine (DSP + Forced Alignment + Video OCR + Gemini Multimodal)",
     scriptWordCount: 228,
+    dsp: {
+      available: true,
+      meanVolumeDb: -22.4,
+      maxVolumeDb: -3.8,
+      volumeStatus: "Nominal",
+      isClipping: false,
+      silencesDetectedCount: 1,
+      totalDeadAirSeconds: 5.0,
+    },
+    ocr: {
+      available: true,
+      keyframesScanned: 10,
+      graphicsFound: 4,
+      discrepanciesDetected: 1,
+    },
   },
   assessment: {
     overallAccuracyPercentage: 82,
@@ -96,7 +111,8 @@ const SAMPLE_ANALYSIS_REPORT = {
       description: "The speaker skipped the opening formal greeting sentence required by the marketing script.",
       expectedContent: "\"Welcome to our platform. Today we will explore...\"",
       actualContent: "\"Today we will explore...\" (The phrase 'Welcome to our platform' was completely omitted)",
-      suggestedCorrection: "Insert the missing audio pickup or re-record the host's opening sentence including 'Welcome to our platform'."
+      suggestedCorrection: "Insert the missing audio pickup or re-record the host's opening sentence including 'Welcome to our platform'.",
+      source: "deterministic_speech_alignment",
     },
     {
       id: "ISS-002",
@@ -112,7 +128,8 @@ const SAMPLE_ANALYSIS_REPORT = {
       description: "The speaker substituted approved corporate phrasing 'worldwide' with casual synonym 'everywhere'.",
       expectedContent: "\"Our services are available worldwide with ninety-nine point nine nine percent guaranteed uptime.\"",
       actualContent: "\"Our services are available everywhere with 99.99% guaranteed uptime.\"",
-      suggestedCorrection: "If exact contract-approved terminology is mandatory for legal compliance, replace audio with 'worldwide'."
+      suggestedCorrection: "If exact contract-approved terminology is mandatory for legal compliance, replace audio with 'worldwide'.",
+      source: "deterministic_speech_alignment",
     },
     {
       id: "ISS-003",
@@ -128,7 +145,8 @@ const SAMPLE_ANALYSIS_REPORT = {
       description: "A continuous voiceover narration was expected between CI/CD pipeline benefits, but a 5-second gap of complete silence occurred.",
       expectedContent: "Continuous smooth narration accompanying pipeline animations.",
       actualContent: "5.1 seconds of dead air with faint ambient background room tone and no narration.",
-      suggestedCorrection: "Ripple-delete the dead silence in the editing timeline or bridge with subtle background music bed."
+      suggestedCorrection: "Ripple-delete the dead silence in the editing timeline or bridge with subtle background music bed.",
+      source: "deterministic_dsp",
     },
     {
       id: "ISS-004",
@@ -160,7 +178,8 @@ const SAMPLE_ANALYSIS_REPORT = {
       description: "The script specifies an active product demonstration showing the analytics dashboard and permissions console. Instead, unrelated mountain landscape B-roll is displayed.",
       expectedContent: "Product demonstration scene: interactive analytics dashboard, live charts, user permission console.",
       actualContent: "Generic stock video of mountains and sunrise; zero software interface visible.",
-      suggestedCorrection: "Cut to the actual recorded screen capture of the NextGen AI analytics dashboard as specified in the storyboard."
+      suggestedCorrection: "Cut to the actual recorded screen capture of the NextGen AI analytics dashboard as specified in the storyboard.",
+      source: "scene_ocr_verification",
     },
     {
       id: "ISS-006",

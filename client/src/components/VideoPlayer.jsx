@@ -204,8 +204,18 @@ export default function VideoPlayer({
               const leftPercent = Math.max(0, Math.min((startSec / totalDuration) * 100, 100));
               const widthPercent = Math.max(1.5, Math.min(((endSec - startSec) / totalDuration) * 100, 100));
               const isSelected = activeIssue && activeIssue.id === iss.id;
+              const isApproved = iss.triageStatus === 'approved_intentional';
+              const isDismissed = iss.triageStatus === 'dismissed';
+              const isConfirmed = iss.triageStatus === 'confirmed';
 
               const style = getSeverityStyle(iss.severity);
+              const markerBg = isApproved
+                ? 'bg-emerald-500/80 hover:bg-emerald-400'
+                : isDismissed
+                ? 'bg-slate-600/70 hover:bg-slate-500'
+                : isConfirmed
+                ? 'bg-rose-500 hover:bg-rose-400 ring-1 ring-rose-300'
+                : style.marker;
 
               return (
                 <div
@@ -224,7 +234,7 @@ export default function VideoPlayer({
                     setTooltipPos({ x: rect.left, y: rect.top });
                   }}
                   onMouseLeave={() => setHoveredIssue(null)}
-                  className={`absolute top-0 h-full rounded-sm opacity-90 hover:opacity-100 hover:h-3.5 hover:-top-[3px] transition-all z-10 ${style.marker} ${
+                  className={`absolute top-0 h-full rounded-sm opacity-90 hover:opacity-100 hover:h-3.5 hover:-top-[3px] transition-all z-10 ${markerBg} ${
                     isSelected ? 'ring-2 ring-white ring-offset-1 ring-offset-slate-900 h-4 -top-1' : ''
                   }`}
                   style={{ left: `${leftPercent}%`, width: `${widthPercent}%` }}
@@ -240,10 +250,14 @@ export default function VideoPlayer({
             className="fixed z-50 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 shadow-2xl text-xs text-slate-100 pointer-events-none -translate-x-1/2 -translate-y-full mb-2"
             style={{ left: tooltipPos.x, top: tooltipPos.y }}
           >
-            <div className="flex items-center gap-2 mb-1">
+            <div className="flex items-center gap-2 mb-1 flex-wrap">
               <span
                 className={`w-2 h-2 rounded-full ${
-                  hoveredIssue.severity === 'critical'
+                  hoveredIssue.triageStatus === 'approved_intentional'
+                    ? 'bg-emerald-400'
+                    : hoveredIssue.triageStatus === 'dismissed'
+                    ? 'bg-slate-500'
+                    : hoveredIssue.severity === 'critical'
                     ? 'bg-rose-500'
                     : hoveredIssue.severity === 'warning'
                     ? 'bg-amber-500'
@@ -256,8 +270,26 @@ export default function VideoPlayer({
               <span className="text-[10px] uppercase font-semibold text-slate-400">
                 {hoveredIssue.categoryLabel || hoveredIssue.category}
               </span>
+              {hoveredIssue.triageStatus === 'approved_intentional' && (
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400">
+                  Approved Ad-Lib
+                </span>
+              )}
+              {hoveredIssue.triageStatus === 'confirmed' && (
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-400">
+                  Must Fix
+                </span>
+              )}
+              {hoveredIssue.triageStatus === 'dismissed' && (
+                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-700 text-slate-300">
+                  Dismissed
+                </span>
+              )}
             </div>
             <p className="text-slate-300 font-medium">{hoveredIssue.title || hoveredIssue.description}</p>
+            {hoveredIssue.triageNote && (
+              <p className="text-[10px] text-indigo-300 mt-1 italic">QA Note: {hoveredIssue.triageNote}</p>
+            )}
             <p className="text-[10px] text-blue-400 mt-1">Click marker to seek and highlight issue</p>
           </div>
         )}
