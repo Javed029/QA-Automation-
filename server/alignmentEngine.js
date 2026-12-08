@@ -1,7 +1,7 @@
 const Diff = require('diff');
 
 /**
- * Format seconds to MM:SS
+ * Format seconds to MM:SS string
  */
 function formatTime(seconds) {
   if (isNaN(seconds) || seconds < 0) return '00:00';
@@ -11,12 +11,15 @@ function formatTime(seconds) {
 }
 
 /**
- * Clean & normalize a word for phonetic/token comparison
+ * Clean & normalize a word for phonetic, multilingual and token comparison
+ * Supports English, Hindi/Devanagari, Hinglish, and punctuation stripping
  */
 function normalizeWord(word) {
+  if (!word || typeof word !== 'string') return '';
   return word
     .toLowerCase()
-    .replace(/[^\w\s']/g, '')
+    // Retain word characters, single quotes, and Devanagari Unicode range (\u0900-\u097F)
+    .replace(/[^\w\s'\u0900-\u097F]/g, '')
     .trim();
 }
 
@@ -24,6 +27,7 @@ function normalizeWord(word) {
  * Tokenizes text into an array of words with original and normalized forms
  */
 function tokenize(text) {
+  if (!text) return [];
   const rawWords = text.match(/\S+/g) || [];
   return rawWords.map((raw, idx) => ({
     raw,
@@ -33,7 +37,7 @@ function tokenize(text) {
 }
 
 /**
- * Common English contractions and harmless equivalences for balanced mode
+ * English contractions and common colloquial equivalents
  */
 const CONTRACTIONS = {
   "don't": "do not",
@@ -65,6 +69,57 @@ const CONTRACTIONS = {
 };
 
 /**
+ * Hinglish / Hindi colloquial transliteration mappings
+ */
+const HINGLISH_EQUIVALENTS = {
+  namaste: 'namaskar',
+  namaskar: 'namaste',
+  shukriya: 'dhanyawad',
+  dhanyawad: 'shukriya',
+  acha: 'theek',
+  theek: 'acha',
+  karo: 'kijiye',
+  kijiye: 'karo',
+  aap: 'tum',
+  tum: 'aap',
+  dosto: 'friends',
+  friends: 'dosto',
+  aur: 'and',
+  and: 'aur',
+};
+
+/**
+ * Computes Levenshtein distance between two strings
+ */
+function levenshteinDistance(s1, s2) {
+  const m = s1.length;
+  const n = s2.length;
+  const dp = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+
+  return dp[m][n];
+}
+
+/**
+ * Calculates string similarity ratio between 0.0 and 1.0
+ */
+function stringSimilarity(s1, s2) {
+  if (s1 === s2) return 1.0;
+  const maxLen = Math.max(s1.length, s2.length);
+  if (maxLen === 0) return 1.0;
+  return 1.0 - levenshteinDistance(s1, s2) / maxLen;
+}
+
+/**
  * Checks if two words or small phrases are acceptable equivalent variations
  */
 function isHarmlessVariation(w1, w2) {
@@ -72,36 +127,46 @@ function isHarmlessVariation(w1, w2) {
   const n2 = normalizeWord(w2);
   if (n1 === n2) return true;
   if (CONTRACTIONS[n1] === n2 || CONTRACTIONS[n2] === n1) return true;
+  if (HINGLISH_EQUIVALENTS[n1] === n2 || HINGLISH_EQUIVALENTS[n2] === n1) return true;
+
+  // Fuzzy match for minor pronunciation or transcription typos (>= 85% similarity)
+  if (n1.length > 4 && n2.length > 4 && stringSimilarity(n1, n2) >= 0.85) {
+    return true;
+  }
+
   return false;
 }
 
 /**
- * Deterministic alignment between Reference Script and Spoken Timestamped Segments.
+ * Deterministic Forced Alignment between Reference Script and Spoken Dialogue Segments.
  *
  * @param {string} scriptText - The original reference script.
- * @param {Array<{ text: string, startSeconds: number, endSeconds: number, words?: Array<{word: string, start: number, end: number}> }>} spokenSegments - Timestamped spoken dialogue.
- * @param {'strict'|'balanced'|'lenient'} strictness - QA strictness mode.
- * @returns {Array<object>} List of deterministic dialogue issues with exact timestamps.
+ * @param {Array<{ text: string, startSeconds: number, endSeconds: number, words?: Array<{word: string, start: number, end: number}> }>} spokenSegments - Spoken dialogue with timestamps.
+ * @param {'strict'|'balanced'|'lenient'} strictness - Strictness mode.
+ * @returns {Array<object>} List of deterministic speech discrepancies with explicit timestamp provenance.
  */
 function alignScriptWithSpokenAudio(scriptText, spokenSegments = [], strictness = 'balanced') {
   if (!scriptText || !spokenSegments || spokenSegments.length === 0) {
     return [];
   }
 
-  // Flatten spoken words with interpolated or exact timestamps
+  // Flatten spoken words with explicit timestamp provenance
   const spokenTokens = [];
   spokenSegments.forEach((segment) => {
-    if (segment.words && segment.words.length > 0) {
+    const hasExactWords = Array.isArray(segment.words) && segment.words.length > 0;
+
+    if (hasExactWords) {
       segment.words.forEach((w) => {
         spokenTokens.push({
           raw: w.word,
           normalized: normalizeWord(w.word),
           startSeconds: w.start !== undefined ? w.start : segment.startSeconds,
           endSeconds: w.end !== undefined ? w.end : segment.endSeconds,
+          timestampProvenance: 'verified_forced_alignment',
         });
       });
     } else {
-      // Interpolate timestamps across words in segment if individual word timestamps aren't provided
+      // Interpolate timestamps across words in segment
       const words = segment.text.match(/\S+/g) || [];
       const totalWords = words.length || 1;
       const duration = Math.max(0.2, (segment.endSeconds || 0) - (segment.startSeconds || 0));
@@ -115,6 +180,7 @@ function alignScriptWithSpokenAudio(scriptText, spokenSegments = [], strictness 
           normalized: normalizeWord(w),
           startSeconds: start,
           endSeconds: end,
+          timestampProvenance: 'estimated',
         });
       });
     }
@@ -124,7 +190,7 @@ function alignScriptWithSpokenAudio(scriptText, spokenSegments = [], strictness 
   const scriptNormList = scriptTokens.map((t) => t.normalized);
   const spokenNormList = spokenTokens.map((t) => t.normalized);
 
-  // Run array diff
+  // Myers diff
   const diffs = Diff.diffArrays(scriptNormList, spokenNormList);
 
   const issues = [];
@@ -136,7 +202,7 @@ function alignScriptWithSpokenAudio(scriptText, spokenSegments = [], strictness 
     const part = diffs[i];
     const nextPart = diffs[i + 1];
 
-    // CASE 1: Substitution / Script Mismatch (Removed from script AND Added to spoken)
+    // CASE 1: Substitution / Script Mismatch
     if (part.removed && nextPart && nextPart.added) {
       const removedWords = scriptTokens.slice(scriptIndex, scriptIndex + part.count).map((t) => t.raw);
       const addedWords = spokenTokens.slice(spokenIndex, spokenIndex + nextPart.count).map((t) => t.raw);
@@ -144,105 +210,120 @@ function alignScriptWithSpokenAudio(scriptText, spokenSegments = [], strictness 
       const expectedText = removedWords.join(' ');
       const actualText = addedWords.join(' ');
 
-      // Check if it's a harmless variation in balanced or lenient mode
       const isHarmless =
         strictness !== 'strict' &&
-        (isHarmlessVariation(expectedText, actualText) ||
-          (strictness === 'lenient' && removedWords.length <= 1 && addedWords.length <= 1));
+        (isHarmlessVariation(expectedText, actualText) || (strictness === 'lenient' && part.count <= 2));
 
       if (!isHarmless) {
-        const firstSpoken = spokenTokens[spokenIndex] || {};
-        const lastSpoken = spokenTokens[spokenIndex + nextPart.count - 1] || firstSpoken;
-        const startSec = firstSpoken.startSeconds || 0;
-        const endSec = lastSpoken.endSeconds || startSec + 1;
+        const affectedTokens = spokenTokens.slice(spokenIndex, spokenIndex + nextPart.count);
+        const startSec = affectedTokens[0]?.startSeconds ?? 0;
+        const endSec = affectedTokens[affectedTokens.length - 1]?.endSeconds ?? startSec + 1;
+        const provenance = affectedTokens[0]?.timestampProvenance ?? 'estimated';
 
         issues.push({
-          id: `det-diff-${issueCounter++}`,
+          id: `ISS-ALIGN-${String(issueCounter++).padStart(3, '0')}`,
           startTimestamp: formatTime(startSec),
           endTimestamp: formatTime(endSec),
           startSeconds: startSec,
           endSeconds: endSec,
+          timestampProvenance: provenance,
           category: 'script_mismatch',
-          categoryLabel: 'Script Mismatch (Deterministic)',
-          severity: removedWords.length > 5 ? 'critical' : 'warning',
+          categoryLabel: 'Script Mismatch',
+          differenceType: 'incorrect_word',
+          severity: part.count > 3 ? 'critical' : 'warning',
           confidence: 'confirmed',
-          title: `Script Mismatch: "${expectedText.slice(0, 30)}${expectedText.length > 30 ? '...' : ''}"`,
-          description: `Spoken dialogue differs from original reference script. Speaker said "${actualText}" instead of "${expectedText}".`,
+          title: `Script Mismatch: "${expectedText}" replaced with "${actualText}"`,
+          description: `The spoken narration replaced the script wording with different text at ${formatTime(startSec)}.`,
           expectedContent: expectedText,
           actualContent: actualText,
-          suggestedCorrection: `Re-record or ADR dialogue to match the approved script: "${expectedText}".`,
+          suggestedCorrection: `Replace spoken dialogue with approved script wording: "${expectedText}".`,
           source: 'deterministic_speech_alignment',
+          evidence: {
+            scriptTokens: removedWords,
+            spokenTokens: addedWords,
+            similarityRatio: Math.round(stringSimilarity(expectedText, actualText) * 100) / 100,
+          },
         });
       }
 
       scriptIndex += part.count;
       spokenIndex += nextPart.count;
-      i++; // Skip the nextPart since we consumed it together
+      i++; // skip nextPart
       continue;
     }
 
-    // CASE 2: Missing Dialogue (Removed from script, but nothing substituted in spoken)
+    // CASE 2: Missing Dialogue (Words present in script, omitted in spoken)
     if (part.removed) {
-      const removedWords = scriptTokens.slice(scriptIndex, scriptIndex + part.count).map((t) => t.raw);
-      const missingText = removedWords.join(' ');
+      const omittedWords = scriptTokens.slice(scriptIndex, scriptIndex + part.count).map((t) => t.raw);
+      const expectedText = omittedWords.join(' ');
 
-      // Ignore trivial 1-word punctuation or filler in lenient mode
-      if (strictness !== 'lenient' || removedWords.length > 2) {
-        const nearestSpoken = spokenTokens[Math.min(spokenIndex, spokenTokens.length - 1)] || {};
-        const startSec = Math.max(0, (nearestSpoken.startSeconds || 0) - 0.5);
-        const endSec = startSec + Math.min(5, Math.max(1.5, removedWords.length * 0.35));
+      // Context timestamp near spoken index
+      const contextToken = spokenTokens[spokenIndex] || spokenTokens[spokenIndex - 1] || { startSeconds: 0, endSeconds: 1, timestampProvenance: 'estimated' };
+      const startSec = contextToken.startSeconds;
+      const endSec = contextToken.endSeconds;
 
-        issues.push({
-          id: `det-diff-${issueCounter++}`,
-          startTimestamp: formatTime(startSec),
-          endTimestamp: formatTime(endSec),
-          startSeconds: Math.round(startSec * 10) / 10,
-          endSeconds: Math.round(endSec * 10) / 10,
-          category: 'missing_dialogue',
-          categoryLabel: 'Missing Dialogue (Deterministic)',
-          severity: removedWords.length > 4 ? 'critical' : 'warning',
-          confidence: 'confirmed',
-          title: `Omitted Dialogue: "${missingText.slice(0, 30)}${missingText.length > 30 ? '...' : ''}"`,
-          description: `The following scripted sentence or phrase was omitted in the video audio: "${missingText}".`,
-          expectedContent: missingText,
-          actualContent: '[Silence or dialogue skipped]',
-          suggestedCorrection: `Ensure the voice artist records the missing passage: "${missingText}".`,
-          source: 'deterministic_speech_alignment',
-        });
-      }
+      issues.push({
+        id: `ISS-ALIGN-${String(issueCounter++).padStart(3, '0')}`,
+        startTimestamp: formatTime(startSec),
+        endTimestamp: formatTime(endSec),
+        startSeconds: startSec,
+        endSeconds: endSec,
+        timestampProvenance: contextToken.timestampProvenance,
+        category: 'missing_dialogue',
+        categoryLabel: 'Missing Dialogue',
+        differenceType: part.count >= 5 ? 'missing_dialogue' : 'missing_word',
+        severity: part.count >= 3 ? 'critical' : 'warning',
+        confidence: 'confirmed',
+        title: `Omitted Script Dialogue: "${expectedText}"`,
+        description: `The speaker omitted ${part.count} approved script word(s) near ${formatTime(startSec)}.`,
+        expectedContent: expectedText,
+        actualContent: '[OMITTED — dialogue not spoken]',
+        suggestedCorrection: `Record audio pickup for missing line: "${expectedText}".`,
+        source: 'deterministic_speech_alignment',
+        evidence: {
+          omittedWordCount: part.count,
+          omittedText: expectedText,
+        },
+      });
 
       scriptIndex += part.count;
       continue;
     }
 
-    // CASE 3: Extra Dialogue / Unapproved Ad-Lib (Added to spoken, not present in script)
+    // CASE 3: Extra Dialogue / Unscripted Ad-Lib
     if (part.added) {
-      const addedWords = spokenTokens.slice(spokenIndex, spokenIndex + part.count).map((t) => t.raw);
-      const extraText = addedWords.join(' ');
+      const extraWords = spokenTokens.slice(spokenIndex, spokenIndex + part.count).map((t) => t.raw);
+      const actualText = extraWords.join(' ');
 
-      // Filter trivial filler in lenient mode
-      if (strictness !== 'lenient' || addedWords.length > 2) {
-        const firstSpoken = spokenTokens[spokenIndex] || {};
-        const lastSpoken = spokenTokens[spokenIndex + part.count - 1] || firstSpoken;
-        const startSec = firstSpoken.startSeconds || 0;
-        const endSec = lastSpoken.endSeconds || startSec + 1;
+      const isHarmless = strictness === 'lenient' && part.count <= 2;
+      if (!isHarmless) {
+        const affectedTokens = spokenTokens.slice(spokenIndex, spokenIndex + part.count);
+        const startSec = affectedTokens[0]?.startSeconds ?? 0;
+        const endSec = affectedTokens[affectedTokens.length - 1]?.endSeconds ?? startSec + 1;
+        const provenance = affectedTokens[0]?.timestampProvenance ?? 'estimated';
 
         issues.push({
-          id: `det-diff-${issueCounter++}`,
+          id: `ISS-ALIGN-${String(issueCounter++).padStart(3, '0')}`,
           startTimestamp: formatTime(startSec),
           endTimestamp: formatTime(endSec),
           startSeconds: startSec,
           endSeconds: endSec,
+          timestampProvenance: provenance,
           category: 'extra_dialogue',
-          categoryLabel: 'Extra Dialogue / Ad-Lib (Deterministic)',
-          severity: addedWords.length > 6 ? 'warning' : 'minor',
+          categoryLabel: 'Extra Dialogue / Ad-Lib',
+          differenceType: 'extra_word',
+          severity: part.count >= 5 ? 'warning' : 'minor',
           confidence: 'confirmed',
-          title: `Unscripted Dialogue: "${extraText.slice(0, 30)}${extraText.length > 30 ? '...' : ''}"`,
-          description: `Spoken dialogue contains unapproved ad-lib or greeting not present in the original script: "${extraText}".`,
-          expectedContent: '[Nothing scripted]',
-          actualContent: extraText,
-          suggestedCorrection: `Verify if ad-lib "${extraText}" is approved by creative director; cut in editing if strict compliance is required.`,
+          title: `Unapproved Ad-Lib: "${actualText}"`,
+          description: `The speaker spoke ${part.count} unscripted word(s) not present in the reference script.`,
+          expectedContent: '[No dialogue scripted for this moment]',
+          actualContent: actualText,
+          suggestedCorrection: `Review ad-lib for editorial approval or trim in NLE timeline.`,
           source: 'deterministic_speech_alignment',
+          evidence: {
+            extraWordCount: part.count,
+            spokenText: actualText,
+          },
         });
       }
 
@@ -250,7 +331,7 @@ function alignScriptWithSpokenAudio(scriptText, spokenSegments = [], strictness 
       continue;
     }
 
-    // Identical matching words
+    // Matching words
     scriptIndex += part.count;
     spokenIndex += part.count;
   }
@@ -260,6 +341,8 @@ function alignScriptWithSpokenAudio(scriptText, spokenSegments = [], strictness 
 
 module.exports = {
   alignScriptWithSpokenAudio,
-  tokenize,
   normalizeWord,
+  tokenize,
+  stringSimilarity,
+  formatTime,
 };

@@ -17,7 +17,8 @@
   "scripts": {
     "server": "node server/server.js",
     "client": "npm --prefix client run dev",
-    "start": "node server/server.js"
+    "start": "node server/server.js",
+    "test": "node tests/runAllTests.js"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",

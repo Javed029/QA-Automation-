@@ -1,17 +1,32 @@
 const { GoogleGenAI, FileState } = require('@google/genai');
 const path = require('path');
 const fs = require('fs');
+
+const config = require('./config');
 const { extractAudio, analyzeAudioDsp, formatTime } = require('./audioDsp');
+const { detectBlackAndFrozenFrames, inspectVideoMetadata } = require('./videoEngine');
+const { analyzeStreamSync } = require('./avSync');
 const { alignScriptWithSpokenAudio } = require('./alignmentEngine');
 const { extractKeyframes, analyzeKeyframesOcr, cleanupKeyframes } = require('./sceneOcr');
+const { recalculateAssessment } = require('./scoreCalculator');
+const LLMProvider = require('./providers/LLMProvider');
+const { withRetry, sanitizeError } = require('./providers/aiRetryHelper');
+const {
+  createGoogleGenAIClient,
+  resolveGeminiModel,
+  getFallbackCandidates,
+  isPermanentModelError,
+} = require('./providers/modelResolver');
 
 /**
- * Runs Complete Phase 2 Enterprise Grounded Verification:
- * - Phase 2.1: DSP Audio Pre-Analysis (FFmpeg silences, decibels, clipping)
- * - Phase 2.1: Token-Level Speech Alignment (Myers/Levenshtein diff against script)
- * - Phase 2.5: Keyframe Extraction & Video OCR (lower thirds, on-screen slide text)
- * - Phase 2.4: Granular Multi-Stage Progress Telemetry
- * - Multimodal Synthesis (Gemini API)
+ * AutoQA Enterprise Verification Pipeline:
+ * - Deterministic DSP Audio Analysis (Silences, Volume, Clipping, EBU R128 LUFS)
+ * - Deterministic Video CV (Black frames, Frozen frames, Stream properties)
+ * - Deterministic AV Synchronization (Stream duration delta, latency drift)
+ * - Deterministic Token-Level Speech Alignment (Myers/Levenshtein diff with provenance)
+ * - Scene Keyframe OCR Scan (Lower-thirds, graphics verification)
+ * - Multimodal Synthesis (Gemini API or External LLM Client)
+ * - 5-Dimensional Quality Scoring Recalibration
  */
 async function analyzeVideoWithScript({
   videoPath,
@@ -23,43 +38,45 @@ async function analyzeVideoWithScript({
   strictness = 'balanced',
   onProgress = () => {},
 }) {
-  const activeApiKey = apiKey || process.env.GEMINI_API_KEY;
-  if (!activeApiKey) {
+  const activeApiKey = apiKey || config.providers.geminiApiKey;
+  const isExternalLlm = config.providers.defaultLlm === 'external_llm';
+
+  if (!isExternalLlm && !activeApiKey) {
     throw new Error(
-      'Gemini API key is required. Please set GEMINI_API_KEY in your environment or provide it in the API key settings modal.'
+      'Gemini API key is required. Please set GEMINI_API_KEY in your environment or provide it in the API key modal.'
     );
   }
 
   onProgress({
     step: 'init',
     progress: 5,
-    message: 'Initializing Phase 2 Enterprise Verification Engine...',
+    message: 'Initializing Grounded Verification Pipeline...',
   });
-  const ai = new GoogleGenAI({ apiKey: activeApiKey });
 
-  // Temp audio path for DSP & Speech Extraction
   const tempAudioDir = path.dirname(videoPath);
   const tempAudioPath = path.join(tempAudioDir, `audio-${Date.now()}-${Math.round(Math.random() * 1e6)}.mp3`);
   const tempKeyframesDir = path.join(tempAudioDir, `keyframes-${Date.now()}`);
 
-  let dspResult = { available: false, silences: [], volume: null, totalDeadAirSeconds: 0 };
+  let dspResult = { available: false, silences: [], volume: null, dspIssues: [], totalDeadAirSeconds: 0 };
+  let videoCvResult = { blackFrames: [], frozenFrames: [], issues: [] };
+  let avSyncResult = { available: false, syncScore: 100, issues: [] };
+  let videoMeta = { width: 1920, height: 1080, fps: 30, durationSeconds: 0 };
   let audioExtracted = false;
   let deterministicSpeechIssues = [];
   let ocrResult = { available: false, detectedGraphics: [], visualDiscrepancies: [] };
   let extractedKeyframes = [];
 
   // =========================================================================
-  // STEP 1: DSP AUDIO & SIGNAL PROCESSING PASS (Phase 2.1)
+  // STEP 1: DETERMINISTIC DSP AUDIO ANALYSIS
   // =========================================================================
   try {
     onProgress({
       step: 'dsp',
-      progress: 20,
-      message: 'Running DSP signal analysis (FFmpeg silences, decibel levels, clipping)...',
+      progress: 15,
+      message: 'Running DSP signal analysis (FFmpeg silences, decibels, LUFS, clipping)...',
     });
     dspResult = await analyzeAudioDsp(videoPath, { silenceThresholdDb: -30, minSilenceDuration: 2.5 });
 
-    // Extract lightweight MP3 for fast speech transcription
     try {
       await extractAudio(videoPath, tempAudioPath);
       audioExtracted = fs.existsSync(tempAudioPath);
@@ -70,113 +87,101 @@ async function analyzeVideoWithScript({
     console.warn('DSP pass warning:', dspErr.message);
   }
 
-  // Convert DSP silences into confirmed deterministic issues
-  const dspIssues = [];
-  if (dspResult.available && Array.isArray(dspResult.silences)) {
-    dspResult.silences.forEach((sil, idx) => {
-      if (sil.duration >= 3.0) {
-        dspIssues.push({
-          id: `dsp-silence-${idx + 1}`,
-          startTimestamp: sil.startTimestamp,
-          endTimestamp: sil.endTimestamp,
-          startSeconds: sil.startSeconds,
-          endSeconds: sil.endSeconds,
-          category: 'audio_issue',
-          categoryLabel: 'Audio Issues & Silences',
-          severity: sil.duration >= 5.0 ? 'critical' : 'warning',
-          confidence: 'confirmed',
-          title: `Dead Air / Excessive Silence (${sil.duration}s)`,
-          description: `Unintended dead air pause of ${sil.duration}s detected between speech segments.`,
-          expectedContent: 'Continuous spoken dialogue or smooth background audio',
-          actualContent: `Dead air silence lasting ${sil.duration} seconds`,
-          suggestedCorrection: 'Trim pause in editing or lay in room tone/ambience bed.',
-          source: 'deterministic_dsp',
-        });
-      }
+  // =========================================================================
+  // STEP 2: DETERMINISTIC VIDEO CV & AV SYNCHRONIZATION
+  // =========================================================================
+  try {
+    onProgress({
+      step: 'video_cv',
+      progress: 30,
+      message: 'Inspecting video stream, black frame dropouts, and audio/video sync...',
     });
-
-    if (dspResult.volume && dspResult.volume.isClipping) {
-      dspIssues.push({
-        id: 'dsp-volume-clipping',
-        startTimestamp: '00:00',
-        endTimestamp: '00:05',
-        startSeconds: 0,
-        endSeconds: 5,
-        category: 'audio_issue',
-        categoryLabel: 'Audio Issues & Silences',
-        severity: 'critical',
-        confidence: 'confirmed',
-        title: 'Audio Peak Distortion / Digital Clipping',
-        description: `Audio track exceeds broadcast thresholds (peaks at ${dspResult.volume.maxVolumeDb} dBFS), introducing digital distortion.`,
-        expectedContent: 'Peak audio levels maintained below -1.0 dBFS (EBU R128 / ITU standard)',
-        actualContent: `Max peak detected at ${dspResult.volume.maxVolumeDb} dBFS`,
-        suggestedCorrection: 'Apply a broadcast brickwall limiter and attenuate dialogue master gain.',
-        source: 'deterministic_dsp',
-      });
-    }
+    videoMeta = await inspectVideoMetadata(videoPath);
+    videoCvResult = await detectBlackAndFrozenFrames(videoPath);
+    avSyncResult = await analyzeStreamSync(videoPath);
+  } catch (cvErr) {
+    console.warn('Video CV pass warning:', cvErr.message);
   }
 
   // =========================================================================
-  // STEP 2: SPEECH EXTRACTION & WORD-LEVEL FORCED ALIGNMENT (Phase 2.1)
+  // STEP 3: SPEECH TRANSCRIPTION & FORCED ALIGNMENT
   // =========================================================================
-  if (audioExtracted) {
+  if (audioExtracted && activeApiKey && !isExternalLlm) {
     try {
       onProgress({
-        step: 'asr',
-        progress: 38,
-        message: 'Extracting timestamped spoken dialogue for token-level alignment...',
+        step: 'speech_alignment',
+        progress: 45,
+        message: 'Transcribing speech & calculating token-level Myers alignment...',
       });
 
-      // Upload lightweight audio track to Gemini for rapid speech transcription
+      const ai = createGoogleGenAIClient(activeApiKey);
       const audioUpload = await ai.files.upload({
         file: tempAudioPath,
         config: {
           mimeType: 'audio/mp3',
-          displayName: `audio-${videoOriginalName}`,
+          displayName: `audio_${Date.now()}`,
         },
       });
 
-      let audioFileInfo = await ai.files.get({ name: audioUpload.name });
-      let aAttempts = 0;
-      while (audioFileInfo.state === FileState.PROCESSING && aAttempts < 20) {
-        aAttempts++;
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        audioFileInfo = await ai.files.get({ name: audioUpload.name });
-      }
+      if (audioUpload && audioUpload.name) {
+        let audioFileInfo = await ai.files.get({ name: audioUpload.name });
+        let asrWait = 0;
+        while (audioFileInfo.state === FileState.PROCESSING && asrWait < 30) {
+          asrWait++;
+          await new Promise((r) => setTimeout(r, 1500));
+          audioFileInfo = await ai.files.get({ name: audioUpload.name });
+        }
 
-      if (audioFileInfo.state === FileState.ACTIVE) {
-        const asrPrompt = `
-You are a precise speech-to-text audio aligner.
-Transcribe all spoken dialogue from the audio file into chronological segments with EXACT start and end timestamps in seconds.
-Output your response ONLY as valid JSON in this schema:
+        try {
+          const resolvedTranscriptionModel = resolveGeminiModel({
+            requestedModel: model,
+            stage: 'transcription',
+          });
+
+          const asrPrompt = `
+Generate a precise timestamped speech transcript of this audio file.
+Output ONLY a JSON object matching this schema:
 {
   "segments": [
     {
-      "text": "spoken words here",
+      "text": "spoken sentence or phrase",
       "startSeconds": 0.0,
-      "endSeconds": 4.5
+      "endSeconds": 2.5,
+      "words": [
+        { "word": "welcome", "start": 0.0, "end": 0.4 },
+        { "word": "to", "start": 0.5, "end": 0.7 }
+      ]
     }
   ]
 }
 `;
-        let asrResponse;
-        try {
-          asrResponse = await ai.models.generateContent({
-            model: 'gemini-2.5-flash',
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  { fileData: { fileUri: audioFileInfo.uri, mimeType: audioFileInfo.mimeType } },
-                  { text: asrPrompt },
+          const asrResponse = await withRetry(
+            async () => {
+              return await ai.models.generateContent({
+                model: resolvedTranscriptionModel,
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { fileData: { fileUri: audioFileInfo.uri, mimeType: audioFileInfo.mimeType } },
+                      { text: asrPrompt },
+                    ],
+                  },
                 ],
-              },
-            ],
-            config: {
-              responseMimeType: 'application/json',
-              temperature: 0.1,
+                config: {
+                  responseMimeType: 'application/json',
+                  temperature: 0.1,
+                },
+              });
             },
-          });
+            {
+              name: `Speech Transcription & Alignment (${resolvedTranscriptionModel})`,
+              apiKeys: [activeApiKey],
+              maxRetries: 2,
+              baseDelayMs: 1500,
+              timeoutMs: 30000,
+            }
+          );
 
           let asrRaw = (asrResponse.text || '').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
           const asrData = JSON.parse(asrRaw);
@@ -200,23 +205,25 @@ Output your response ONLY as valid JSON in this schema:
   }
 
   // =========================================================================
-  // STEP 3: KEYFRAME EXTRACTION & VIDEO OCR GRAPHICS SCAN (Phase 2.5)
+  // STEP 4: KEYFRAME EXTRACTION & VIDEO OCR GRAPHICS SCAN
   // =========================================================================
   try {
     onProgress({
       step: 'vision_ocr',
-      progress: 55,
-      message: 'Extracting scene keyframes & scanning on-screen graphics / lower-thirds (Phase 2.5)...',
+      progress: 60,
+      message: 'Extracting scene keyframes & scanning on-screen graphics / lower-thirds...',
     });
 
     extractedKeyframes = await extractKeyframes(videoPath, tempKeyframesDir, { intervalSeconds: 15, maxFrames: 12 });
 
-    if (extractedKeyframes.length > 0) {
+    if (extractedKeyframes.length > 0 && activeApiKey && !isExternalLlm) {
+      const ai = createGoogleGenAIClient(activeApiKey);
+      const resolvedOcrModel = resolveGeminiModel({ requestedModel: model, stage: 'ocr' });
       ocrResult = await analyzeKeyframesOcr({
         keyframes: extractedKeyframes,
         scriptText,
         ai,
-        model: 'gemini-2.5-flash',
+        model: resolvedOcrModel,
       });
     }
   } catch (ocrErr) {
@@ -226,14 +233,73 @@ Output your response ONLY as valid JSON in this schema:
   }
 
   // =========================================================================
-  // STEP 4: UPLOAD VIDEO FOR FULL MULTIMODAL SYNTHESIS
+  // STEP 5: EXTERNAL LLM OR GEMINI MULTIMODAL SYNTHESIS
+  // =========================================================================
+  const allDeterministicIssues = [
+    ...(dspResult.dspIssues || []),
+    ...(videoCvResult.issues || []),
+    ...(avSyncResult.issues || []),
+    ...(deterministicSpeechIssues || []),
+    ...(ocrResult.visualDiscrepancies || []),
+  ];
+
+  if (isExternalLlm) {
+    onProgress({
+      step: 'external_llm',
+      progress: 80,
+      message: 'Calling external LLM reasoning service with deterministic evidence...',
+    });
+
+    const llmProvider = new LLMProvider('external_llm');
+    const externalReport = await llmProvider.generateReport({
+      scriptText,
+      strictness,
+      metadata: {
+        videoTitle: videoOriginalName,
+        durationSeconds: videoMeta.durationSeconds,
+      },
+      deterministicEvidence: {
+        dsp: dspResult,
+        video: videoCvResult,
+        speechAlignmentIssues: deterministicSpeechIssues,
+        ocr: ocrResult,
+      },
+    });
+
+    // Merge deterministic issues with external LLM insights
+    const combinedIssues = [...allDeterministicIssues, ...(externalReport.issues || [])];
+    const uniqueIssues = deduplicateIssues(combinedIssues);
+
+    const calculatedAssessment = recalculateAssessment(externalReport.assessment, uniqueIssues);
+
+    return {
+      metadata: {
+        videoTitle: videoOriginalName,
+        analyzedAt: new Date().toISOString(),
+        engine: 'AutoQA (External LLM + FFmpeg DSP + Computer Vision)',
+        scriptWordCount: scriptText.trim().split(/\s+/).length,
+        videoMetadata: videoMeta,
+        dsp: dspResult,
+        avSync: avSyncResult,
+        ocr: ocrResult,
+      },
+      assessment: calculatedAssessment,
+      issues: uniqueIssues,
+      timelineSections: externalReport.timelineSections || [],
+      recommendations: externalReport.recommendations || [],
+    };
+  }
+
+  // =========================================================================
+  // STEP 6: GEMINI MULTIMODAL SYNTHESIS (DEFAULT CLOUD PROVIDER)
   // =========================================================================
   onProgress({
     step: 'uploading',
-    progress: 72,
+    progress: 75,
     message: 'Uploading video to Gemini Multimodal Engine for visual verification...',
   });
 
+  const ai = createGoogleGenAIClient(activeApiKey);
   let uploadResult;
   try {
     uploadResult = await ai.files.upload({
@@ -249,295 +315,249 @@ Output your response ONLY as valid JSON in this schema:
 
   const fileName = uploadResult.name;
 
-  onProgress({
-    step: 'processing',
-    progress: 82,
-    message: 'Processing video frames and visual cadence on Gemini...',
-  });
+  try {
+    let fileInfo = await ai.files.get({ name: fileName });
+    let attempts = 0;
+    const maxAttempts = 60;
 
-  let fileInfo = await ai.files.get({ name: fileName });
-  let attempts = 0;
-  const maxAttempts = 60;
+    while (fileInfo.state === FileState.PROCESSING && attempts < maxAttempts) {
+      attempts++;
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      fileInfo = await ai.files.get({ name: fileName });
+      onProgress({
+        step: 'processing',
+        progress: Math.min(88, 75 + attempts),
+        message: `Analyzing visual frames and scene cadence (attempt ${attempts})...`,
+      });
+    }
 
-  while (fileInfo.state === FileState.PROCESSING && attempts < maxAttempts) {
-    attempts++;
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    fileInfo = await ai.files.get({ name: fileName });
+    if (fileInfo.state !== FileState.ACTIVE) {
+      throw new Error(`Video processing ended with state: ${fileInfo.state}`);
+    }
+
     onProgress({
-      step: 'processing',
-      progress: Math.min(88, 82 + attempts),
-      message: `Analyzing visual frames and scene cadence (attempt ${attempts})...`,
+      step: 'analyzing',
+      progress: 90,
+      message: 'Synthesizing visual scenes, OCR graphics, and compiling QA audit report...',
     });
-  }
 
-  if (fileInfo.state === FileState.FAILED) {
-    await ai.files.delete({ name: fileName }).catch(() => {});
-    throw new Error('Gemini failed to process the video stream.');
-  }
-
-  if (fileInfo.state !== FileState.ACTIVE) {
-    await ai.files.delete({ name: fileName }).catch(() => {});
-    throw new Error(`Unexpected video processing state: ${fileInfo.state}`);
-  }
-
-  // =========================================================================
-  // STEP 5: PROMPT SYNTHESIS WITH PRE-VERIFIED GROUND TRUTH
-  // =========================================================================
-  onProgress({
-    step: 'analyzing',
-    progress: 90,
-    message: 'Synthesizing visual scenes, OCR graphics, and building comprehensive QA report...',
-  });
-
-  const groundedFindingsSummary = `
+    const groundedFindingsSummary = `
 === PRE-VERIFIED GROUND TRUTH FINDINGS (DETERMINISTIC PASS) ===
-1. DSP Audio Silences Detected (FFmpeg): ${dspIssues.length} issues
-${JSON.stringify(dspIssues, null, 2)}
+1. DSP Audio Issues Detected (FFmpeg): ${dspResult.dspIssues?.length || 0}
+${JSON.stringify(dspResult.dspIssues, null, 2)}
 
-2. DSP Volume Profile:
-- Mean Volume: ${dspResult.volume?.meanVolumeDb ?? 'N/A'} dBFS
-- Max Peak Volume: ${dspResult.volume?.maxVolumeDb ?? 'N/A'} dBFS
-- Digital Clipping: ${dspResult.volume?.isClipping ? 'DETECTED' : 'None'}
+2. Video CV Black & Frozen Frames Detected: ${videoCvResult.issues?.length || 0}
+${JSON.stringify(videoCvResult.issues, null, 2)}
 
-3. Deterministic Speech Alignment Deviations: ${deterministicSpeechIssues.length} issues
+3. Audio-Video Synchronization:
+- Sync Score: ${avSyncResult.syncScore}/100
+- Duration Delta: ${avSyncResult.durationDelta}s
+${JSON.stringify(avSyncResult.issues, null, 2)}
+
+4. Speech Token Alignment Discrepancies: ${deterministicSpeechIssues.length}
 ${JSON.stringify(deterministicSpeechIssues, null, 2)}
 
-4. Phase 2.5 Video OCR & On-Screen Graphics Detected:
-- Graphics / Lower-Thirds Scanned: ${ocrResult.detectedGraphics?.length || 0}
-${JSON.stringify(ocrResult.detectedGraphics || [], null, 2)}
-- OCR Detected Visual Discrepancies: ${ocrResult.visualDiscrepancies?.length || 0}
-${JSON.stringify(ocrResult.visualDiscrepancies || [], null, 2)}
-==============================================================
+5. On-Screen Graphics Detected via Keyframe OCR: ${ocrResult.detectedGraphics?.length || 0}
+${JSON.stringify(ocrResult.detectedGraphics, null, 2)}
+=============================================================
 `;
 
-  const prompt = `
-You are an expert AI Video Quality Assurance & Script Verification Auditor.
-Your job is to thoroughly analyze the uploaded video and compare it against the provided original script.
+    const systemPrompt = `
+You are AutoQA Enterprise Multimodal Video & Script Quality Assurance Auditor.
+Your responsibility is to analyze this video against the reference script and integrate the pre-verified ground-truth findings.
 
-=== ORIGINAL SCRIPT ===
+=== REFERENCE SCRIPT ===
 ${scriptText}
-=======================
-
-STRICTNESS MODE: ${strictness}
-- If strict: Any wording variation or missing visual element must be marked as an issue.
-- If balanced: Distinguish between actual errors vs acceptable natural speech variations (do not flag harmless natural synonyms unless corporate terminology or instructions strictly require it).
-- If lenient: Only flag significant omissions, errors, or visual breaks.
+========================
 
 ${groundedFindingsSummary}
 
-INSTRUCTIONS FOR SYNTHESIS:
-1. The pre-verified ground truth findings above contain mathematically confirmed silences, dialogue mismatches, and OCR graphic findings.
-2. Incorporate and harmonize these verified findings into your final issues list with their exact timestamps.
-3. Focus your multimodal analysis on:
-   - Visual mismatches (on-screen graphics, text slides, UI vs script directions).
-   - Missing scenes / storyboard graphics.
-   - Pronunciation errors and unclear speech.
-   - Timing and lip-sync drift.
-4. Categorize all issues using these exact category keys:
-   - "missing_dialogue"
-   - "script_mismatch"
-   - "extra_dialogue"
-   - "pronunciation_error"
-   - "audio_issue"
-   - "visual_mismatch"
-   - "missing_scene"
-   - "sync_issue"
-   - "other_inconsistency"
-5. Divide the entire video chronologically into sections covering every minute and second.
-6. Provide executive ratings (Overall Accuracy %, Script Adherence %, Audio Quality Score, Visual Consistency Score, Overall Verdict).
-7. Provide concrete editorial recommendations grouped by target role (Video Editor, Audio Engineer, Voice Talent, Motion Graphics).
-
-Output your complete evaluation ONLY as a valid JSON object matching the following structure:
-{
-  "assessment": {
-    "overallAccuracyPercentage": number,
-    "scriptAdherencePercentage": number,
-    "audioQualityScore": number,
-    "audioQualityRating": "Excellent" | "Good" | "Fair" | "Poor",
-    "audioQualityNotes": string,
-    "visualConsistencyScore": number,
-    "visualConsistencyRating": "Excellent" | "Good" | "Fair" | "Poor",
-    "visualConsistencyNotes": string,
-    "totalIssues": number,
-    "overallStatus": "Approved" | "Needs Improvement" | "Rejected",
-    "statusReason": string,
-    "executiveSummary": string
-  },
-  "issues": [
-    {
-      "id": string,
-      "startTimestamp": "MM:SS",
-      "endTimestamp": "MM:SS",
-      "startSeconds": number,
-      "endSeconds": number,
-      "category": "script_mismatch" | "missing_dialogue" | "extra_dialogue" | "pronunciation_error" | "audio_issue" | "visual_mismatch" | "missing_scene" | "sync_issue" | "other_inconsistency",
-      "categoryLabel": string,
-      "severity": "critical" | "warning" | "minor",
-      "confidence": "confirmed" | "potential",
-      "title": string,
-      "description": string,
-      "expectedContent": string,
-      "actualContent": string,
-      "suggestedCorrection": string,
-      "source": string
-    }
-  ],
-  "timelineSections": [
-    {
-      "sectionId": string,
-      "timeRange": "MM:SS – MM:SS",
-      "startSeconds": number,
-      "endSeconds": number,
-      "whatIsHappening": string,
-      "scriptExpectation": string,
-      "status": "follows" | "partial" | "diverged",
-      "adherenceScore": number,
-      "detectedErrors": [string],
-      "notes": string
-    }
-  ],
-  "recommendations": [
-    {
-      "id": string,
-      "targetRole": string,
-      "priority": "High" | "Medium" | "Low",
-      "area": string,
-      "recommendation": string
-    }
-  ]
-}
+INSTRUCTIONS:
+1. Ground every issue in evidence. Do NOT hallucinate timestamps. Include the pre-verified deterministic issues.
+2. Cross-check visual scenes, B-roll, on-screen slide bullet points, lower-third presenter titles, and voice cadence.
+3. Categorize all issues into the 8 QA standards:
+   - missing_dialogue, script_mismatch, extra_dialogue, pronunciation_error
+   - audio_issue, visual_mismatch, missing_scene, sync_issue
+4. Return ONLY a valid JSON object matching the standard schema.
 `;
 
-  try {
-    let targetModel = model || 'gemini-2.5-flash';
-
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: targetModel,
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                fileData: {
-                  fileUri: fileInfo.uri,
-                  mimeType: fileInfo.mimeType,
-                },
-              },
-              {
-                text: prompt,
-              },
-            ],
-          },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.2,
-        },
-      });
-    } catch (modelErr) {
-      console.warn(`Primary model ${targetModel} encountered error, trying fallback gemini-2.5-flash...`, modelErr.message);
-      response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                fileData: {
-                  fileUri: fileInfo.uri,
-                  mimeType: fileInfo.mimeType,
-                },
-              },
-              {
-                text: prompt,
-              },
-            ],
-          },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.2,
-        },
-      });
-    }
-
-    onProgress({
-      step: 'finalizing',
-      progress: 98,
-      message: 'Harmonizing findings and finalizing verification audit...',
-    });
-
-    let rawText = response.text || '';
-    rawText = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-
     let parsedResult;
-    try {
-      parsedResult = JSON.parse(rawText);
-    } catch (parseErr) {
-      console.error('Failed to parse Gemini response as JSON:', rawText);
-      throw new Error(`Model returned malformed JSON: ${parseErr.message}`);
+    const resolvedMultimodalModel = resolveGeminiModel({
+      requestedModel: model,
+      stage: 'multimodal',
+    });
+    let successfulModel = resolvedMultimodalModel;
+
+    // Resilient candidate model fallback sequence from centralized resolver
+    const candidateModels = getFallbackCandidates(resolvedMultimodalModel);
+
+    let lastGeminiError = null;
+
+    for (let i = 0; i < candidateModels.length; i++) {
+      const currentCandidate = candidateModels[i];
+      try {
+        if (i > 0) {
+          console.log(`[AutoQA Analyzer] Attempting model fallback from ${candidateModels[i - 1]} to ${currentCandidate}...`);
+          onProgress({
+            step: 'analyzing',
+            progress: 90,
+            message: `Model ${candidateModels[i - 1]} unavailable (${lastGeminiError?.code || 503}). Seamlessly falling back to ${currentCandidate}...`,
+          });
+        }
+
+        const response = await withRetry(
+          async (attempt) => {
+            return await ai.models.generateContent({
+              model: currentCandidate,
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { fileData: { fileUri: fileInfo.uri, mimeType: fileInfo.mimeType } },
+                    { text: systemPrompt },
+                  ],
+                },
+              ],
+              config: {
+                responseMimeType: 'application/json',
+                temperature: 0.2,
+              },
+            });
+          },
+          {
+            name: `Gemini Multimodal Verification (${currentCandidate})`,
+            apiKeys: [activeApiKey],
+            maxRetries: 2,
+            baseDelayMs: 2000,
+            onRetry: ({ attempt, maxRetries, delayMs }) => {
+              onProgress({
+                step: 'analyzing',
+                progress: 90,
+                message: `${currentCandidate} experiencing high demand (503). Retrying (attempt ${attempt}/${maxRetries}) in ${(delayMs / 1000).toFixed(1)}s...`,
+              });
+            },
+          }
+        );
+
+        let rawText = response.text || '';
+        rawText = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+        parsedResult = JSON.parse(rawText);
+        successfulModel = currentCandidate;
+        lastGeminiError = null;
+        break; // Successfully generated report!
+      } catch (candidateErr) {
+        lastGeminiError = candidateErr;
+        console.warn(`[AutoQA Analyzer] Model candidate ${currentCandidate} failed: ${candidateErr.message}`);
+        // If it's a 401 invalid API key, abort immediately as all models will fail
+        if (candidateErr.code === 401 || candidateErr.status === 'UNAUTHENTICATED') {
+          throw candidateErr;
+        }
+      }
     }
 
-    // Attach Phase 2 Complete metadata
+    if (!parsedResult) {
+      console.warn(`[AutoQA Analyzer] All Gemini candidate models failed: ${lastGeminiError?.message}`);
+
+      // Graceful fallback to secondary configured providers (OpenAI or External LLM)
+      if (config.providers?.openaiApiKey) {
+        console.log('[AutoQA Analyzer] Attempting fallback to configured OpenAI provider...');
+        onProgress({
+          step: 'fallback',
+          progress: 92,
+          message: 'All Gemini models unavailable. Falling back to configured OpenAI provider...',
+        });
+
+        const fallbackProvider = new LLMProvider('openai');
+        parsedResult = await fallbackProvider.generateReport({
+          scriptText,
+          strictness,
+          metadata: {
+            videoTitle: videoOriginalName,
+            durationSeconds: videoMeta.durationSeconds,
+          },
+          deterministicEvidence: {
+            dsp: dspResult,
+            video: videoCvResult,
+            speechAlignmentIssues: deterministicSpeechIssues,
+            ocr: ocrResult,
+          },
+        });
+        successfulModel = 'openai-gpt-4o';
+      } else if (config.providers?.defaultLlm === 'external_llm' || (config.providers?.externalLlm?.baseUrl && config.providers?.externalLlm?.apiKey)) {
+        console.log('[AutoQA Analyzer] Attempting fallback to configured External LLM provider...');
+        onProgress({
+          step: 'fallback',
+          progress: 92,
+          message: 'All Gemini models unavailable. Falling back to external LLM reasoning...',
+        });
+
+        const fallbackProvider = new LLMProvider('external_llm');
+        parsedResult = await fallbackProvider.generateReport({
+          scriptText,
+          strictness,
+          metadata: {
+            videoTitle: videoOriginalName,
+            durationSeconds: videoMeta.durationSeconds,
+          },
+          deterministicEvidence: {
+            dsp: dspResult,
+            video: videoCvResult,
+            speechAlignmentIssues: deterministicSpeechIssues,
+            ocr: ocrResult,
+          },
+        });
+        successfulModel = 'external-llm';
+      } else {
+        // No alternative provider available - throw the last structured Gemini error
+        throw lastGeminiError;
+      }
+    }
+
+    // Merge deterministic issues with Gemini visual issues
+    const combinedIssues = [...allDeterministicIssues, ...(parsedResult.issues || [])];
+    const uniqueIssues = deduplicateIssues(combinedIssues);
+
+    // Recalculate 5-dimensional scores
+    const calculatedAssessment = recalculateAssessment(parsedResult.assessment, uniqueIssues);
+
+    parsedResult.assessment = calculatedAssessment;
+    parsedResult.issues = uniqueIssues;
     parsedResult.metadata = {
       videoTitle: videoOriginalName,
+      modelUsed: successfulModel,
       analyzedAt: new Date().toISOString(),
-      engine: 'AutoQA Phase 2 Complete Engine (DSP + Forced Alignment + Video OCR + Gemini Multimodal)',
+      engine: 'AutoQA (FFmpeg DSP + Video CV + AV Sync + Gemini Multimodal)',
       scriptWordCount: scriptText.trim().split(/\s+/).length,
-      dsp: {
-        available: dspResult.available,
-        meanVolumeDb: dspResult.volume?.meanVolumeDb ?? null,
-        maxVolumeDb: dspResult.volume?.maxVolumeDb ?? null,
-        volumeStatus: dspResult.volume?.status ?? 'Unknown',
-        isClipping: !!dspResult.volume?.isClipping,
-        silencesDetectedCount: dspResult.silences?.length || 0,
-        totalDeadAirSeconds: Math.round((dspResult.totalDeadAirSeconds || 0) * 10) / 10,
-      },
-      ocr: {
-        available: ocrResult.available,
-        keyframesScanned: extractedKeyframes.length,
-        graphicsFound: ocrResult.detectedGraphics?.length || 0,
-        discrepanciesDetected: ocrResult.visualDiscrepancies?.length || 0,
-      },
+      videoMetadata: videoMeta,
+      dsp: dspResult,
+      videoCv: videoCvResult,
+      avSync: avSyncResult,
+      ocr: ocrResult,
     };
-
-    // Calculate category summary
-    const categorySummary = {
-      missing_dialogue: { count: 0, label: 'Missing Dialogue', severity: 'critical' },
-      script_mismatch: { count: 0, label: 'Script Mismatch', severity: 'warning' },
-      audio_issue: { count: 0, label: 'Audio Issues & Silences', severity: 'warning' },
-      pronunciation_error: { count: 0, label: 'Pronunciation Errors', severity: 'minor' },
-      visual_mismatch: { count: 0, label: 'Visual Mismatches', severity: 'critical' },
-      missing_scene: { count: 0, label: 'Missing Scenes / Visuals', severity: 'critical' },
-      sync_issue: { count: 0, label: 'Timing & Sync Issues', severity: 'warning' },
-      extra_dialogue: { count: 0, label: 'Extra / Unexpected Dialogue', severity: 'minor' },
-      other_inconsistency: { count: 0, label: 'Other Inconsistencies', severity: 'minor' },
-    };
-
-    if (Array.isArray(parsedResult.issues)) {
-      parsedResult.issues.forEach((iss, index) => {
-        if (!iss.id) iss.id = `ISS-${String(index + 1).padStart(3, '0')}`;
-        const cat = iss.category || 'other_inconsistency';
-        if (categorySummary[cat]) {
-          categorySummary[cat].count += 1;
-        } else {
-          categorySummary[cat] = { count: 1, label: iss.categoryLabel || cat, severity: iss.severity || 'warning' };
-        }
-      });
-      parsedResult.assessment.totalIssues = parsedResult.issues.length;
-    }
-
-    parsedResult.categorySummary = categorySummary;
 
     return parsedResult;
   } finally {
-    // Delete video from Gemini server
-    ai.files.delete({ name: fileName }).catch((delErr) => {
-      console.warn('Note: Could not delete temporary Gemini file:', delErr.message);
-    });
+    ai.files.delete({ name: fileName }).catch(() => {});
   }
+}
+
+/**
+ * Deduplicates issues sharing identical category and overlapping timestamps
+ */
+function deduplicateIssues(issues = []) {
+  const result = [];
+  issues.forEach((iss, index) => {
+    if (!iss.id) iss.id = `ISS-${String(index + 1).padStart(3, '0')}`;
+    const duplicate = result.find(
+      (existing) =>
+        existing.category === iss.category &&
+        Math.abs((existing.startSeconds || 0) - (iss.startSeconds || 0)) <= 1.5
+    );
+    if (!duplicate) {
+      result.push(iss);
+    }
+  });
+  return result;
 }
 
 module.exports = {

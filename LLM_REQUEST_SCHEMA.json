@@ -1,0 +1,122 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AutoQaExternalLlmRequest",
+  "description": "Standardized payload sent from AutoQA to the user's independently developed LLM API.",
+  "type": "object",
+  "required": [
+    "apiVersion",
+    "requestId",
+    "timestamp",
+    "scriptText",
+    "strictness",
+    "deterministicEvidence"
+  ],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "enum": ["1.0", "1.1"]
+    },
+    "requestId": {
+      "type": "string"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "scriptText": {
+      "type": "string",
+      "description": "The complete reference script or storyboard content."
+    },
+    "strictness": {
+      "type": "string",
+      "enum": ["strict", "balanced", "lenient"]
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "videoTitle": { "type": "string" },
+        "durationSeconds": { "type": "number" },
+        "frameRate": { "type": "number" },
+        "resolution": { "type": "string" }
+      }
+    },
+    "deterministicEvidence": {
+      "type": "object",
+      "required": ["dspSilences", "speechAlignmentIssues"],
+      "properties": {
+        "dspSilences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSeconds": { "type": "number" },
+              "endSeconds": { "type": "number" },
+              "duration": { "type": "number" },
+              "startTimestamp": { "type": "string" },
+              "endTimestamp": { "type": "string" }
+            }
+          }
+        },
+        "dspVolume": {
+          "type": ["object", "null"],
+          "properties": {
+            "meanVolumeDb": { "type": ["number", "null"] },
+            "maxVolumeDb": { "type": ["number", "null"] },
+            "integratedLufs": { "type": ["number", "null"] },
+            "isClipping": { "type": "boolean" },
+            "isTooQuiet": { "type": "boolean" }
+          }
+        },
+        "videoBlackFrames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSeconds": { "type": "number" },
+              "endSeconds": { "type": "number" },
+              "durationSeconds": { "type": "number" }
+            }
+          }
+        },
+        "videoFrozenFrames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSeconds": { "type": "number" },
+              "endSeconds": { "type": "number" },
+              "durationSeconds": { "type": "number" }
+            }
+          }
+        },
+        "speechAlignmentIssues": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startSeconds": { "type": "number" },
+              "endSeconds": { "type": "number" },
+              "startTimestamp": { "type": "string" },
+              "endTimestamp": { "type": "string" },
+              "differenceType": { "type": "string" },
+              "expectedContent": { "type": "string" },
+              "actualContent": { "type": "string" },
+              "timestampProvenance": { "type": "string" }
+            }
+          }
+        },
+        "detectedGraphics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "timestamp": { "type": "string" },
+              "detectedText": { "type": "string" },
+              "graphicType": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

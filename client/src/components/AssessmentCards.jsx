@@ -11,11 +11,12 @@ import {
   ShieldCheck,
   CheckCheck,
   RotateCcw,
+  Film,
+  Zap,
 } from 'lucide-react';
 import { getStatusStyle } from '../utils/formatters';
 
 function ScoreGauge({ label, score, subtitle, rating, color = 'blue' }) {
-  // SVG circular progress calculation
   const radius = 34;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - ((score || 0) / 100) * circumference;
@@ -26,6 +27,7 @@ function ScoreGauge({ label, score, subtitle, rating, color = 'blue' }) {
     rose: { stroke: '#ef4444', text: 'text-rose-400', bg: 'bg-rose-500/10' },
     blue: { stroke: '#3b82f6', text: 'text-blue-400', bg: 'bg-blue-500/10' },
     purple: { stroke: '#a855f7', text: 'text-purple-400', bg: 'bg-purple-500/10' },
+    cyan: { stroke: '#06b6d4', text: 'text-cyan-400', bg: 'bg-cyan-500/10' },
   };
 
   const selectedColor = colorMap[color] || colorMap.blue;
@@ -93,10 +95,9 @@ export default function AssessmentCards({ assessment, metadata }) {
               )}
             </div>
             <div>
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Video Audit Verdict</span>
+              <div className="flex items-center gap-2 flex-wrap">
                 <span
-                  className={`px-3 py-1 rounded-full text-xs font-extrabold tracking-wider uppercase border ${statusStyle.bg}`}
+                  className={`text-xs font-extrabold uppercase px-2.5 py-0.5 rounded-full border tracking-wide ${statusStyle.badgeClass}`}
                 >
                   {statusStyle.badge}
                 </span>
@@ -105,7 +106,7 @@ export default function AssessmentCards({ assessment, metadata }) {
                 )}
               </div>
               <p className="text-sm font-semibold text-slate-100 mt-1">
-                {assessment.statusReason || 'Comprehensive analysis completed.'}
+                {assessment.statusReason || 'Comprehensive quality verification completed.'}
               </p>
             </div>
           </div>
@@ -136,7 +137,7 @@ export default function AssessmentCards({ assessment, metadata }) {
         )}
       </div>
 
-      {/* Phase 2.1 DSP Signal & Telemetry Ribbon */}
+      {/* Grounded DSP Audio Telemetry Ribbon */}
       {metadata?.dsp?.available && (
         <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 px-4 shadow-lg flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5">
@@ -145,45 +146,75 @@ export default function AssessmentCards({ assessment, metadata }) {
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
             </span>
             <div className="flex items-center gap-1.5">
-              <span className="font-bold text-slate-200">Phase 2.1 Grounded DSP Engine</span>
+              <span className="font-bold text-slate-200">FFmpeg DSP Signal Engine</span>
               <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 Active
               </span>
             </div>
-            <span className="text-slate-500 text-[11px] hidden md:inline">• Signal Processing & Word Alignment</span>
+            <span className="text-slate-500 text-[11px] hidden md:inline">• Silence & Loudness (EBU R128)</span>
           </div>
 
           <div className="flex items-center gap-4 text-xs font-mono">
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400 text-[11px]">Mean Vol:</span>
-              <span className="text-slate-200 font-bold">{metadata.dsp.meanVolumeDb ?? 'N/A'} dBFS</span>
+              <span className="text-slate-400 text-[11px]">Mean / LUFS:</span>
+              <span className="text-slate-200 font-bold">{metadata.dsp.volume?.meanVolumeDb ?? metadata.dsp.meanVolumeDb ?? 'N/A'} dBFS</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400 text-[11px]">Peak Vol:</span>
-              <span className={`font-bold ${metadata.dsp.isClipping ? 'text-rose-400' : 'text-emerald-400'}`}>
-                {metadata.dsp.maxVolumeDb ?? 'N/A'} dBFS
+              <span className="text-slate-400 text-[11px]">Peak:</span>
+              <span className={`font-bold ${metadata.dsp.volume?.isClipping || metadata.dsp.isClipping ? 'text-rose-400' : 'text-emerald-400'}`}>
+                {metadata.dsp.volume?.maxVolumeDb ?? metadata.dsp.maxVolumeDb ?? 'N/A'} dBFS
               </span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400 text-[11px]">Dead Air Silences:</span>
+              <span className="text-slate-400 text-[11px]">Dead Air:</span>
               <span className="text-amber-400 font-bold">
-                {metadata.dsp.silencesDetectedCount} ({metadata.dsp.totalDeadAirSeconds}s)
+                {metadata.dsp.silences?.length ?? metadata.dsp.silencesDetectedCount ?? 0} ({metadata.dsp.totalDeadAirSeconds ?? 0}s)
               </span>
             </div>
           </div>
         </div>
       )}
 
-      {/* Phase 2.5 Video OCR & Keyframe Graphics Scan Ribbon */}
+      {/* Audio-Video Synchronization Telemetry Ribbon */}
+      {metadata?.avSync?.available && (
+        <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 px-4 shadow-lg flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-2.5 w-2.5 relative">
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-cyan-500"></span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="font-bold text-slate-200">Stream-Level AV Synchronization</span>
+              <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 border border-cyan-500/30">
+                {metadata.avSync.isSynchronized ? 'Aligned' : 'Offset Detected'}
+              </span>
+            </div>
+            <span className="text-slate-500 text-[11px] hidden md:inline">• Track Lengths & Time Bases</span>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs font-mono">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Duration Delta:</span>
+              <span className={`font-bold ${metadata.avSync.durationDelta > 0.5 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                {metadata.avSync.durationDelta ?? 0}s
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-400 text-[11px]">Sync Score:</span>
+              <span className="text-cyan-400 font-bold">{metadata.avSync.syncScore ?? 100}%</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Video OCR & Scene Scan Ribbon */}
       {metadata?.ocr?.available && (
         <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 px-4 shadow-lg flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5">
             <span className="flex h-2.5 w-2.5 relative">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
               <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-indigo-500"></span>
             </span>
             <div className="flex items-center gap-1.5">
-              <span className="font-bold text-slate-200">Phase 2.5 Scene OCR & Keyframe Scanner</span>
+              <span className="font-bold text-slate-200">Scene OCR & Keyframe Scanner</span>
               <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
                 Active
               </span>
@@ -193,16 +224,16 @@ export default function AssessmentCards({ assessment, metadata }) {
 
           <div className="flex items-center gap-4 text-xs font-mono">
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400 text-[11px]">Keyframes Scanned:</span>
+              <span className="text-slate-400 text-[11px]">Keyframes:</span>
               <span className="text-slate-200 font-bold">{metadata.ocr.keyframesScanned ?? 0}</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400 text-[11px]">Graphics Detected:</span>
+              <span className="text-slate-400 text-[11px]">Graphics Found:</span>
               <span className="text-indigo-400 font-bold">{metadata.ocr.graphicsFound ?? 0}</span>
             </div>
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-400 text-[11px]">Visual Discrepancies:</span>
-              <span className={`font-bold ${metadata.ocr.discrepanciesDetected > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+              <span className="text-slate-400 text-[11px]">Discrepancies:</span>
+              <span className={`font-bold ${(metadata.ocr.discrepanciesDetected || 0) > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
                 {metadata.ocr.discrepanciesDetected ?? 0}
               </span>
             </div>
@@ -210,7 +241,7 @@ export default function AssessmentCards({ assessment, metadata }) {
         </div>
       )}
 
-      {/* Phase 2.3 Interactive Human-in-the-Loop QA Sign-Off Status */}
+      {/* Human-in-the-Loop QA Sign-Off Status */}
       {assessment.triageStats && (
         <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 px-4 shadow-lg flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2.5">
@@ -246,13 +277,7 @@ export default function AssessmentCards({ assessment, metadata }) {
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {assessment.triageStats.total - assessment.triageStats.unreviewed} of{' '}
-                {assessment.triageStats.total} issues triaged (
-                {Math.round(
-                  ((assessment.triageStats.total - assessment.triageStats.unreviewed) /
-                    (assessment.triageStats.total || 1)) *
-                    100
-                )}
-                % complete)
+                {assessment.triageStats.total} issues triaged ({assessment.triageStats.completionPercentage ?? 0}% complete)
               </p>
             </div>
           </div>
@@ -276,12 +301,12 @@ export default function AssessmentCards({ assessment, metadata }) {
         </div>
       )}
 
-      {/* 4 Radial Gauges: Accuracy, Script Adherence, Audio Quality, Visual Consistency */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* 5 Dimensional Radial Gauges */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
         <ScoreGauge
           label="Overall Accuracy"
           score={assessment.overallAccuracyPercentage || 0}
-          subtitle="Total alignment across speech, pacing, and visual cues."
+          subtitle="Weighted composite across speech, pacing, video, and sync."
           color={
             assessment.overallAccuracyPercentage >= 90
               ? 'emerald'
@@ -308,7 +333,7 @@ export default function AssessmentCards({ assessment, metadata }) {
           label="Audio Quality"
           score={assessment.audioQualityScore || 0}
           rating={assessment.audioQualityRating || 'Good'}
-          subtitle={assessment.audioQualityNotes || 'Clarity, pacing, silences, and sync.'}
+          subtitle={assessment.audioQualityNotes || 'Clarity, silences, and loudness.'}
           color="purple"
         />
 
@@ -318,6 +343,14 @@ export default function AssessmentCards({ assessment, metadata }) {
           rating={assessment.visualConsistencyRating || 'Fair'}
           subtitle={assessment.visualConsistencyNotes || 'Scene fidelity and storyboard adherence.'}
           color="amber"
+        />
+
+        <ScoreGauge
+          label="AV Synchronization"
+          score={assessment.synchronizationScore ?? 100}
+          rating={assessment.synchronizationRating || 'Good'}
+          subtitle="Track length delta and latency drift alignment."
+          color="cyan"
         />
       </div>
     </div>

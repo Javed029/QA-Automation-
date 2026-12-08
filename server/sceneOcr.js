@@ -2,6 +2,8 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { getFfmpegPath, formatTime } = require('./audioDsp');
+const { withRetry } = require('./providers/aiRetryHelper');
+const { resolveGeminiModel } = require('./providers/modelResolver');
 
 /**
  * Phase 2.5: Scene Boundary Keyframe Extraction & Video OCR Graphic Verification Engine
@@ -153,14 +155,26 @@ Output your evaluation ONLY as a valid JSON object matching this schema:
       }
     }
 
-    const ocrResponse = await ai.models.generateContent({
-      model: model || 'gemini-2.5-flash',
-      contents: [{ role: 'user', parts }],
-      config: {
-        responseMimeType: 'application/json',
-        temperature: 0.1,
+    const resolvedOcrModel = resolveGeminiModel({ requestedModel: model, stage: 'ocr' });
+
+    const ocrResponse = await withRetry(
+      async () => {
+        return await ai.models.generateContent({
+          model: resolvedOcrModel,
+          contents: [{ role: 'user', parts }],
+          config: {
+            responseMimeType: 'application/json',
+            temperature: 0.1,
+          },
+        });
       },
-    });
+      {
+        name: `Keyframe OCR Analysis (${resolvedOcrModel})`,
+        maxRetries: 2,
+        baseDelayMs: 1500,
+        timeoutMs: 30000,
+      }
+    );
 
     let rawText = (ocrResponse.text || '').replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
     const result = JSON.parse(rawText);

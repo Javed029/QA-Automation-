@@ -1,0 +1,9 @@
+Title: AutoQA Multilingual Demo (Hinglish)
+
+Scene 1 (00:00 - 00:20)
+Namaste dosto! Aaj hum explore karenge modern AI video verification platform.
+Hamare automated tools se video aur script ka milan bilkul accurate rehta hai.
+
+Scene 2 (00:20 - 00:40)
+SOC-2 compliance ke sath data bilkul secure hai.
+Dhanyawad aur visit kijiye hamari website ko.

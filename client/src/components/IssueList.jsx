@@ -313,9 +313,31 @@ export default function IssueList({
                         ⚡ Forced Alignment
                       </span>
                     )}
+                    {iss.source === 'deterministic_video_cv' && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 flex items-center gap-1">
+                        ⚡ Video CV
+                      </span>
+                    )}
+                    {iss.source === 'deterministic_av_sync' && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-300 border border-teal-500/30 flex items-center gap-1">
+                        ⚡ AV Sync
+                      </span>
+                    )}
                     {iss.source === 'scene_ocr_verification' && (
                       <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
                         ⚡ Video OCR
+                      </span>
+                    )}
+
+                    {/* Timestamp Provenance Indicator */}
+                    {iss.timestampProvenance === 'verified_forced_alignment' && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                        ✓ Verified Timestamps
+                      </span>
+                    )}
+                    {iss.timestampProvenance === 'estimated' && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
+                        ~ Estimated Timestamps
                       </span>
                     )}
 
@@ -402,6 +424,18 @@ export default function IssueList({
                       <span className="font-semibold text-slate-200">Recommended Fix: </span>
                       <span>{iss.suggestedCorrection}</span>
                     </div>
+                  </div>
+                )}
+
+                {/* Measured Evidence Inspection */}
+                {iss.evidence && Object.keys(iss.evidence).length > 0 && (
+                  <div className="mt-2.5 p-2 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] font-mono text-slate-300 flex items-start gap-1.5 overflow-x-auto">
+                    <span className="text-slate-500 font-semibold uppercase text-[10px] shrink-0">Evidence:</span>
+                    <span className="text-slate-400">
+                      {Object.entries(iss.evidence)
+                        .map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`)
+                        .join(' | ')}
+                    </span>
                   </div>
                 )}
 

@@ -1,108 +1,150 @@
 /**
- * Phase 2.3: Dynamic Score & Compliance Recalculation Engine
- * Recalculates compliance scores, category counts, and verdict status
- * when human QA reviewers triage, approve intentional deviations, or dismiss false positives.
+ * Production-Ready Multi-Dimensional Quality Scoring Engine (Client-side)
  */
 
-export function recalculateAssessment(originalAssessment, issues = []) {
-  if (!originalAssessment) return originalAssessment;
+export const DEFAULT_WEIGHTS = {
+  script: 0.35,
+  video: 0.25,
+  audio: 0.25,
+  sync: 0.15,
+};
 
-  const totalOriginal = issues.length || 1;
-  const unreviewed = issues.filter((i) => !i.triageStatus || i.triageStatus === 'unreviewed');
-  const dismissedOrApproved = issues.filter(
-    (i) => i.triageStatus === 'approved_intentional' || i.triageStatus === 'dismissed'
-  );
-  const confirmedFixes = issues.filter((i) => i.triageStatus === 'confirmed');
+export const SEVERITY_PENALTIES = {
+  critical: 15,
+  warning: 7,
+  minor: 3,
+};
 
-  // Active defects are issues that are NOT approved/dismissed
-  const activeIssues = issues.filter(
-    (i) => i.triageStatus !== 'approved_intentional' && i.triageStatus !== 'dismissed'
-  );
+const CONFIDENCE_MULTIPLIER = {
+  confirmed: 1.0,
+  potential: 0.6,
+  uncertain: 0.3,
+};
 
-  const activeCritical = activeIssues.filter((i) => (i.severity || '').toLowerCase() === 'critical').length;
-  const activeWarning = activeIssues.filter((i) => (i.severity || '').toLowerCase() === 'warning').length;
-  const activeMinor = activeIssues.filter((i) => (i.severity || '').toLowerCase() === 'minor').length;
+function calculateDimensionScore(dimensionIssues = [], baseScore = 100) {
+  let penalty = 0;
 
-  // Compute penalty discounts based on resolved/approved issues
-  const originalIssuesCount = originalAssessment.totalIssues || totalOriginal;
-  const resolvedCount = dismissedOrApproved.length;
-  const resolutionRatio = originalIssuesCount > 0 ? resolvedCount / originalIssuesCount : 0;
+  for (const iss of dimensionIssues) {
+    if (iss.triageStatus === 'approved_intentional' || iss.triageStatus === 'dismissed') {
+      continue;
+    }
 
-  // Base scores from original assessment
-  const baseAccuracy = originalAssessment.overallAccuracyPercentage || 80;
-  const baseAdherence = originalAssessment.scriptAdherencePercentage || 75;
-  const baseAudio = originalAssessment.audioQualityScore || 80;
-  const baseVisual = originalAssessment.visualConsistencyScore || 80;
+    const sev = (iss.severity ?? 'warning').toLowerCase();
+    const basePenalty = SEVERITY_PENALTIES[sev] ?? 7;
 
-  // Recover lost points as issues are approved or dismissed
-  const recoveredAccuracy = Math.round((100 - baseAccuracy) * resolutionRatio);
-  const newAccuracy = Math.min(100, baseAccuracy + recoveredAccuracy);
+    const conf = (iss.confidence ?? 'confirmed').toLowerCase();
+    const confMultiplier = CONFIDENCE_MULTIPLIER[conf] ?? 1.0;
 
-  const scriptIssues = issues.filter((i) =>
+    const duration = Math.max(0.5, (iss.endSeconds ?? 1) - (iss.startSeconds ?? 0));
+    const durationMultiplier = duration > 5.0 ? 1.5 : duration > 2.5 ? 1.2 : 1.0;
+
+    penalty += basePenalty * confMultiplier * durationMultiplier;
+  }
+
+  return Math.max(0, Math.min(100, Math.round(baseScore - penalty)));
+}
+
+export function recalculateAssessment(originalAssessment = {}, issues = [], customWeights = DEFAULT_WEIGHTS) {
+  const allIssues = Array.isArray(issues) ? issues : [];
+  const weights = { ...DEFAULT_WEIGHTS, ...customWeights };
+
+  const scriptIssues = allIssues.filter((i) =>
     ['script_mismatch', 'missing_dialogue', 'extra_dialogue'].includes(i.category)
   );
-  const resolvedScriptIssues = scriptIssues.filter(
-    (i) => i.triageStatus === 'approved_intentional' || i.triageStatus === 'dismissed'
-  ).length;
-  const scriptRecovery =
-    scriptIssues.length > 0 ? Math.round(((100 - baseAdherence) * resolvedScriptIssues) / scriptIssues.length) : 0;
-  const newAdherence = Math.min(100, baseAdherence + scriptRecovery);
+  const audioIssues = allIssues.filter((i) =>
+    ['audio_issue', 'pronunciation_error'].includes(i.category)
+  );
+  const videoIssues = allIssues.filter((i) =>
+    ['visual_mismatch', 'missing_scene'].includes(i.category)
+  );
+  const syncIssues = allIssues.filter((i) =>
+    ['sync_issue'].includes(i.category)
+  );
 
-  const audioIssues = issues.filter((i) => ['audio_issue', 'pronunciation_error', 'sync_issue'].includes(i.category));
-  const resolvedAudio = audioIssues.filter(
-    (i) => i.triageStatus === 'approved_intentional' || i.triageStatus === 'dismissed'
-  ).length;
-  const audioRecovery =
-    audioIssues.length > 0 ? Math.round(((100 - baseAudio) * resolvedAudio) / audioIssues.length) : 0;
-  const newAudioScore = Math.min(100, baseAudio + audioRecovery);
+  const activeIssues = allIssues.filter(
+    (i) => i.triageStatus !== 'approved_intentional' && i.triageStatus !== 'dismissed'
+  );
+  const activeCritical = activeIssues.filter((i) => (i.severity ?? '').toLowerCase() === 'critical').length;
+  const activeWarning = activeIssues.filter((i) => (i.severity ?? '').toLowerCase() === 'warning').length;
+  const activeMinor = activeIssues.filter((i) => (i.severity ?? '').toLowerCase() === 'minor').length;
 
-  const visualIssues = issues.filter((i) => ['visual_mismatch', 'missing_scene'].includes(i.category));
-  const resolvedVisual = visualIssues.filter(
-    (i) => i.triageStatus === 'approved_intentional' || i.triageStatus === 'dismissed'
-  ).length;
-  const visualRecovery =
-    visualIssues.length > 0 ? Math.round(((100 - baseVisual) * resolvedVisual) / visualIssues.length) : 0;
-  const newVisualScore = Math.min(100, baseVisual + visualRecovery);
+  const unreviewedCount = allIssues.filter((i) => !i.triageStatus || i.triageStatus === 'unreviewed').length;
+  const approvedCount = allIssues.filter((i) => i.triageStatus === 'approved_intentional').length;
+  const dismissedCount = allIssues.filter((i) => i.triageStatus === 'dismissed').length;
+  const confirmedFixCount = allIssues.filter((i) => i.triageStatus === 'confirmed').length;
 
-  // Dynamic Verdict Determination
-  let newVerdict = 'Rejected';
+  const scriptScore = calculateDimensionScore(scriptIssues, originalAssessment.scriptAdherencePercentage ?? 100);
+  const audioScore = calculateDimensionScore(audioIssues, originalAssessment.audioQualityScore ?? 100);
+  const videoScore = calculateDimensionScore(videoIssues, originalAssessment.visualConsistencyScore ?? 100);
+  const syncScore = calculateDimensionScore(syncIssues, originalAssessment.synchronizationScore ?? 100);
+
+  const overallScore = Math.round(
+    scriptScore * weights.script +
+    videoScore * weights.video +
+    audioScore * weights.audio +
+    syncScore * weights.sync
+  );
+
+  const getRating = (score) => {
+    if (score >= 90) return 'Excellent';
+    if (score >= 75) return 'Good';
+    if (score >= 60) return 'Fair';
+    return 'Poor';
+  };
+
+  let verdict = 'Rejected';
   let verdictReason = '';
 
   if (activeCritical === 0 && activeWarning === 0) {
-    newVerdict = 'Approved';
+    verdict = 'Approved';
     verdictReason =
-      resolvedCount > 0
-        ? `Video APPROVED: All critical and warning discrepancies have been resolved or approved by QA (${resolvedCount} triaged).`
+      approvedCount > 0 || dismissedCount > 0
+        ? `Video APPROVED: All discrepancies resolved or approved (${approvedCount} approved ad-libs, ${dismissedCount} dismissed).`
         : 'Video APPROVED: Full script and audio/visual compliance achieved with zero critical defects.';
   } else if (activeCritical === 0 && activeWarning <= 2) {
-    newVerdict = 'Needs Improvement';
+    verdict = 'Needs Improvement';
     verdictReason = `NEEDS IMPROVEMENT: Zero critical defects remaining, but ${activeWarning} warning(s) require editorial review.`;
   } else {
-    newVerdict = activeCritical > 2 ? 'Rejected' : 'Needs Improvement';
+    verdict = activeCritical > 2 ? 'Rejected' : 'Needs Improvement';
     verdictReason = `Requires Remediation: ${activeCritical} critical defect(s) and ${activeWarning} warning(s) pending editor fixes.`;
   }
 
   return {
     ...originalAssessment,
-    overallAccuracyPercentage: newAccuracy,
-    scriptAdherencePercentage: newAdherence,
-    audioQualityScore: newAudioScore,
-    visualConsistencyScore: newVisualScore,
+    overallAccuracyPercentage: overallScore,
+    scriptAdherencePercentage: scriptScore,
+    audioQualityScore: audioScore,
+    audioQualityRating: getRating(audioScore),
+    visualConsistencyScore: videoScore,
+    visualConsistencyRating: getRating(videoScore),
+    synchronizationScore: syncScore,
+    synchronizationRating: getRating(syncScore),
     totalIssues: activeIssues.length,
+    originalTotalIssues: allIssues.length,
     severityBreakdown: {
       critical: activeCritical,
       warning: activeWarning,
       minor: activeMinor,
     },
-    overallStatus: newVerdict,
+    overallStatus: verdict,
     statusReason: verdictReason,
+    scoringBreakdown: {
+      weights,
+      dimensions: {
+        scriptAdherence: { score: scriptScore, weight: weights.script, issueCount: scriptIssues.length },
+        audioQuality: { score: audioScore, weight: weights.audio, issueCount: audioIssues.length },
+        visualConsistency: { score: videoScore, weight: weights.video, issueCount: videoIssues.length },
+        synchronization: { score: syncScore, weight: weights.sync, issueCount: syncIssues.length },
+      },
+    },
     triageStats: {
-      total: issues.length,
-      unreviewed: unreviewed.length,
-      confirmed: confirmedFixes.length,
-      approvedIntentional: issues.filter((i) => i.triageStatus === 'approved_intentional').length,
-      dismissed: issues.filter((i) => i.triageStatus === 'dismissed').length,
-      isFullySignedOff: unreviewed.length === 0,
+      total: allIssues.length,
+      unreviewed: unreviewedCount,
+      confirmed: confirmedFixCount,
+      approvedIntentional: approvedCount,
+      dismissed: dismissedCount,
+      isFullySignedOff: unreviewedCount === 0,
+      completionPercentage: allIssues.length > 0 ? Math.round(((allIssues.length - unreviewedCount) / allIssues.length) * 100) : 100,
     },
   };
 }

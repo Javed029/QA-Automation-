@@ -119,7 +119,7 @@ export default function UploadPanel({
             <input
               ref={videoInputRef}
               type="file"
-              accept="video/mp4,video/webm,video/quicktime,video/x-matroska,video/*"
+              accept="video/mp4,video/webm,video/quicktime,video/x-matroska,video/x-msvideo,video/*,audio/mp3,audio/wav,audio/flac,audio/ogg,audio/aac,audio/mp4,audio/*"
               className="hidden"
               onChange={(e) => e.target.files && handleVideoSelect(e.target.files[0])}
             />
@@ -209,7 +209,7 @@ export default function UploadPanel({
               <input
                 ref={scriptInputRef}
                 type="file"
-                accept=".txt,.md,.pdf,.docx,.json"
+                accept=".txt,.md,.pdf,.docx,.json,.srt"
                 className="hidden"
                 onChange={(e) => e.target.files && handleScriptFileSelect(e.target.files[0])}
               />
@@ -244,10 +244,9 @@ export default function UploadPanel({
             onChange={(e) => setModel(e.target.value)}
             className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-slate-200 outline-none focus:border-blue-500 transition"
           >
-            <option value="gemini-3.5-flash">Gemini 3.5 Flash (Recommended: Ultra Fast, High Accuracy)</option>
-            <option value="gemini-3.8-flash">Gemini 3.8 Flash (High Capacity Reasoning)</option>
-            <option value="gemini-3.7-flash">Gemini 3.7 Flash</option>
-            <option value="gemini-2.5-pro">Gemini 2.5 Pro (Deep Visual Analysis)</option>
+            <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended: Ultra Fast, High Accuracy)</option>
+            <option value="gemini-2.0-flash">Gemini 2.0 Flash (Fast Generation)</option>
+            <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro Preview (Latest Recommended Model)</option>
           </select>
         </div>
 

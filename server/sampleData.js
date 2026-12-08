@@ -66,6 +66,14 @@ const SAMPLE_ANALYSIS_REPORT = {
       graphicsFound: 4,
       discrepanciesDetected: 1,
     },
+    avSync: {
+      available: true,
+      isSynchronized: true,
+      syncScore: 92,
+      durationDelta: 0.12,
+      initialOffsetMs: 0,
+      syncDriftPpm: 8,
+    },
   },
   assessment: {
     overallAccuracyPercentage: 82,
@@ -76,6 +84,8 @@ const SAMPLE_ANALYSIS_REPORT = {
     visualConsistencyScore: 78,
     visualConsistencyRating: "Fair",
     visualConsistencyNotes: "Intro and outro visuals match brand guidelines well. However, the product demonstration at 01:28 was replaced with an unrelated nature graphic, and the 3-point infographic at 01:45 was missing.",
+    synchronizationScore: 92,
+    synchronizationRating: "Good",
     totalIssues: 8,
     severityBreakdown: {
       critical: 3,

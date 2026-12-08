@@ -1,0 +1,149 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AutoQaExternalLlmResponse",
+  "description": "Standardized response schema returned by the external LLM to AutoQA.",
+  "type": "object",
+  "required": ["modelVersion", "assessment", "issues"],
+  "properties": {
+    "modelVersion": {
+      "type": "string",
+      "description": "Identifier of the independent LLM model and release checkpoint."
+    },
+    "assessment": {
+      "type": "object",
+      "required": [
+        "overallAccuracyPercentage",
+        "scriptAdherencePercentage",
+        "audioQualityScore",
+        "visualConsistencyScore",
+        "overallStatus",
+        "statusReason",
+        "executiveSummary"
+      ],
+      "properties": {
+        "overallAccuracyPercentage": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "scriptAdherencePercentage": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "audioQualityScore": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "audioQualityRating": {
+          "type": "string",
+          "enum": ["Excellent", "Good", "Fair", "Poor"]
+        },
+        "visualConsistencyScore": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "visualConsistencyRating": {
+          "type": "string",
+          "enum": ["Excellent", "Good", "Fair", "Poor"]
+        },
+        "overallStatus": {
+          "type": "string",
+          "enum": ["Approved", "Needs Improvement", "Rejected"]
+        },
+        "statusReason": {
+          "type": "string"
+        },
+        "executiveSummary": {
+          "type": "string"
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "startTimestamp",
+          "endTimestamp",
+          "startSeconds",
+          "endSeconds",
+          "category",
+          "severity",
+          "confidence",
+          "title",
+          "description",
+          "expectedContent",
+          "actualContent",
+          "suggestedCorrection"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "startTimestamp": { "type": "string", "pattern": "^\\d{2}:\\d{2}$" },
+          "endTimestamp": { "type": "string", "pattern": "^\\d{2}:\\d{2}$" },
+          "startSeconds": { "type": "number" },
+          "endSeconds": { "type": "number" },
+          "category": {
+            "type": "string",
+            "enum": [
+              "missing_dialogue",
+              "script_mismatch",
+              "extra_dialogue",
+              "pronunciation_error",
+              "audio_issue",
+              "visual_mismatch",
+              "missing_scene",
+              "sync_issue",
+              "other_inconsistency"
+            ]
+          },
+          "categoryLabel": { "type": "string" },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "warning", "minor"]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": ["confirmed", "potential", "uncertain"]
+          },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "expectedContent": { "type": "string" },
+          "actualContent": { "type": "string" },
+          "suggestedCorrection": { "type": "string" },
+          "source": { "type": "string" }
+        }
+      }
+    },
+    "timelineSections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "startTime": { "type": "string" },
+          "endTime": { "type": "string" },
+          "title": { "type": "string" },
+          "scriptExpectation": { "type": "string" },
+          "actualVideoObservation": { "type": "string" },
+          "matchStatus": { "type": "string", "enum": ["Follows Script", "Partial Match", "Diverged"] },
+          "adherenceScore": { "type": "integer" }
+        }
+      }
+    },
+    "recommendations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "role": { "type": "string" },
+          "priority": { "type": "string", "enum": ["High", "Medium", "Low"] },
+          "action": { "type": "string" },
+          "timestamps": { "type": "string" }
+        }
+      }
+    }
+  }
+}

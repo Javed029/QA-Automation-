@@ -1,0 +1,25 @@
+version: '3.8'
+
+services:
+  autoqa:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: autoqa-server
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      - PORT=5000
+      - NODE_ENV=production
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - EXTERNAL_LLM_URL=${EXTERNAL_LLM_URL:-http://host.docker.internal:8000}
+      - EXTERNAL_LLM_API_KEY=${EXTERNAL_LLM_API_KEY}
+      - DEFAULT_LLM_PROVIDER=${DEFAULT_LLM_PROVIDER:-gemini}
+    volumes:
+      - autoqa-uploads:/app/server/uploads
+      - autoqa-data:/app/server/data
+
+volumes:
+  autoqa-uploads:
+  autoqa-data:

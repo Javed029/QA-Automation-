@@ -27,6 +27,8 @@ import {
   RefreshCw,
   CheckCircle2,
   Film,
+  AlertCircle,
+  X,
 } from 'lucide-react';
 
 export default function App() {
@@ -38,7 +40,7 @@ export default function App() {
   const [videoUrl, setVideoUrl] = useState(null);
   const [scriptText, setScriptText] = useState('');
   const [scriptFile, setScriptFile] = useState(null);
-  const [model, setModel] = useState('gemini-3.5-flash');
+  const [model, setModel] = useState('gemini-2.5-flash');
   const [strictness, setStrictness] = useState('balanced');
 
   // Video Player state
@@ -51,6 +53,8 @@ export default function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisStep, setAnalysisStep] = useState('');
   const [analysisProgress, setAnalysisProgress] = useState(0);
+  const [analysisError, setAnalysisError] = useState(null);
+  const [currentJobId, setCurrentJobId] = useState(null);
   const [report, setReport] = useState(null);
   const [originalAssessment, setOriginalAssessment] = useState(null);
   const [activeTab, setActiveTab] = useState('issues'); // issues | timeline | summary | recommendations | script
@@ -224,6 +228,7 @@ export default function App() {
       return;
     }
 
+    setAnalysisError(null);
     setIsAnalyzing(true);
     setAnalysisProgress(5);
     setAnalysisStep('Uploading video and script to AutoQA server...');
@@ -257,7 +262,9 @@ export default function App() {
         });
         const syncData = await syncRes.json();
         if (!syncRes.ok || !syncData.success) {
-          throw new Error(syncData.error || 'Failed to complete video verification analysis');
+          const err = new Error(syncData.error || 'Failed to complete video verification analysis');
+          err.code = syncRes.status;
+          throw err;
         }
         applyAnalysisResult(syncData);
         return;
@@ -265,6 +272,7 @@ export default function App() {
 
       const asyncData = await response.json();
       const jobId = asyncData.jobId;
+      setCurrentJobId(jobId);
 
       setAnalysisStep('Connecting to real-time verification pipeline...');
       setAnalysisProgress(10);
@@ -288,7 +296,10 @@ export default function App() {
               resolve();
             } else if (data.type === 'error') {
               eventSource.close();
-              reject(new Error(data.error || 'Verification pipeline encountered an error'));
+              const err = new Error(data.error || 'Verification pipeline encountered an error');
+              err.code = data.errorCode || (data.error?.includes('503') ? 503 : 500);
+              err.canRetry = data.canRetry !== false;
+              reject(err);
             }
           } catch (parseErr) {
             console.warn('Error parsing SSE event:', parseErr);
@@ -305,9 +316,100 @@ export default function App() {
       });
     } catch (error) {
       console.error('Analysis failed:', error);
-      alert(`Analysis Error: ${error.message}`);
+      const is503 = error.code === 503 || error.message?.includes('503') || error.message?.includes('high demand') || error.message?.includes('UNAVAILABLE');
+      setAnalysisError({
+        message: error.message || 'Verification analysis failed',
+        code: error.code || (is503 ? 503 : 500),
+        canRetry: error.canRetry !== false,
+        is503,
+      });
     } finally {
       if (eventSource) eventSource.close();
+      setIsAnalyzing(false);
+      setAnalysisStep('');
+      setAnalysisProgress(0);
+    }
+  };
+
+  // Phase 2.5 Job Retry Handler without re-uploading file
+  const handleRetryAnalysis = async () => {
+    if (!currentJobId) {
+      return handleAnalyze();
+    }
+
+    setAnalysisError(null);
+    setIsAnalyzing(true);
+    setAnalysisProgress(10);
+    setAnalysisStep('Initiating verification pipeline retry...');
+
+    try {
+      const retryRes = await fetch(`/api/jobs/${currentJobId}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ apiKey, model, strictness }),
+      });
+
+      if (!retryRes.ok) {
+        const errData = await retryRes.json();
+        if (errData.canRetry === false) {
+          // Media was purged from server, fallback to full re-upload
+          return handleAnalyze();
+        }
+        const err = new Error(errData.error || 'Failed to retry job');
+        err.code = retryRes.status;
+        throw err;
+      }
+
+      const retryData = await retryRes.json();
+      if (retryData.alreadyCompleted && retryData.report) {
+        applyAnalysisResult(retryData);
+        setIsAnalyzing(false);
+        return;
+      }
+
+      // Reconnect to SSE for the retried job
+      await new Promise((resolve, reject) => {
+        const eventSource = new EventSource(`/api/jobs/${currentJobId}/events`);
+
+        eventSource.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data.type === 'progress') {
+              if (data.message) setAnalysisStep(data.message);
+              if (typeof data.progress === 'number') setAnalysisProgress(data.progress);
+            } else if (data.type === 'complete') {
+              setAnalysisProgress(100);
+              applyAnalysisResult(data);
+              eventSource.close();
+              resolve();
+            } else if (data.type === 'error') {
+              eventSource.close();
+              const err = new Error(data.error || 'Retry pipeline encountered an error');
+              err.code = data.errorCode || 500;
+              reject(err);
+            }
+          } catch (e) {
+            console.warn('Error parsing SSE event in retry:', e);
+          }
+        };
+
+        eventSource.onerror = () => {
+          eventSource.close();
+          pollJobStatus(currentJobId)
+            .then(resolve)
+            .catch(reject);
+        };
+      });
+    } catch (err) {
+      console.error('Retry failed:', err);
+      const is503 = err.code === 503 || err.message?.includes('503') || err.message?.includes('high demand') || err.message?.includes('UNAVAILABLE');
+      setAnalysisError({
+        message: err.message,
+        code: err.code || (is503 ? 503 : 500),
+        canRetry: true,
+        is503,
+      });
+    } finally {
       setIsAnalyzing(false);
       setAnalysisStep('');
       setAnalysisProgress(0);
@@ -428,6 +530,66 @@ export default function App() {
           strictness={strictness}
           setStrictness={setStrictness}
         />
+
+        {/* Phase 2.5 Resilient Error & Retry Banner */}
+        {analysisError && (
+          <div className="bg-red-950/40 border border-red-500/40 rounded-2xl p-4 shadow-xl backdrop-blur-sm space-y-3 animate-in fade-in duration-200">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2 bg-red-500/20 border border-red-500/30 rounded-xl text-red-400 mt-0.5">
+                  <AlertCircle className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold text-red-200">
+                      {analysisError.is503
+                        ? 'AI Model Temporarily Unavailable (HTTP 503)'
+                        : 'Media Quality Analysis Error'}
+                    </h3>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-red-500/20 text-red-300 border border-red-500/30">
+                      {analysisError.code || 503}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 max-w-3xl leading-relaxed">
+                    {analysisError.message}
+                  </p>
+                  {analysisError.is503 && (
+                    <p className="text-[11px] text-slate-400 pt-0.5">
+                      Spikes in demand on Google Gemini are usually temporary. AutoQA automatically retried with exponential backoff. You can retry immediately without re-uploading, or select a different model in settings.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnalysisError(null)}
+                className="text-slate-400 hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-800/60 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1 pl-11">
+              <button
+                type="button"
+                onClick={handleRetryAnalysis}
+                disabled={isAnalyzing}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 text-white shadow-lg shadow-red-600/20 transition active:scale-[0.98] disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
+                <span>{isAnalyzing ? 'Retrying Analysis...' : 'Retry Verification Now'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setAnalysisError(null)}
+                className="text-xs font-medium px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Video Player & Interactive Scrubber */}
         {(videoUrl || report) && (
